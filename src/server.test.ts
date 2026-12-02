@@ -43,6 +43,13 @@ describe('createServer', () => {
         ]);
     });
 
+    // Neither app writes the clipboard on arrival: a tap on the bubble copies. An agent told otherwise reports "copied".
+    it('tells the agent the clipboard text needs a tap on the phone', async () => {
+        const client = await connect();
+        const { tools } = await client.listTools();
+        expect(tools.find((t) => t.name === 'hwip_clipboard')?.description).toContain('Nothing is copied before the tap');
+    });
+
     // The clipboard is the one push that is not sealed: the agent choosing a tool reads only this.
     it('tells the agent the clipboard is not end-to-end encrypted', async () => {
         const client = await connect();

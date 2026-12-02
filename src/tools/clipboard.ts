@@ -15,14 +15,14 @@ export const registerClipboardTool = (server: McpServer, client: HwipApiClient, 
     'hwip_clipboard',
     {
       description:
-        'Copy text to the user\'s device clipboard. The text will appear in their clipboard history and can be pasted immediately. At most 96 KiB (as JSON text); send longer text with hwip_file. Not end-to-end encrypted — do not use it for secrets (keys, tokens, passwords); use hwip_notify or hwip_file for those.',
+        'Send text the user copies with one tap: it lands as a clipboard bubble in the Hwip app, and tapping that bubble puts it on the device clipboard. Nothing is copied before the tap, so tell the user to tap it and never report the text as already copied. At most 96 KiB (as JSON text); send longer text with hwip_file. Not end-to-end encrypted — do not use it for secrets (keys, tokens, passwords); use hwip_notify or hwip_file for those.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: true,
       },
       inputSchema: {
-        text: z.string().describe('Text to copy to clipboard'),
+        text: z.string().describe('Text the user copies by tapping its bubble in the app'),
         targetDeviceId: z.string().optional().describe('Target device ID. Omit to use configured default or send to all devices.'),
       },
     },

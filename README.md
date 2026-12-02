@@ -132,7 +132,7 @@ targetDeviceId: "dev_..."  (optional, overrides HWIP_DEVICE_ID)
 
 ### hwip_clipboard
 
-Copy text to the user's device clipboard. At most 96 KiB, measured as the server does (the text as JSON, UTF-8); longer text is refused with `BODY_TOO_LONG` before it is sent — use `hwip_file` with `content`. Not end-to-end encrypted (see [Encryption](#encryption)): do not use it for secrets (keys, tokens, passwords); use `hwip_notify` or `hwip_file` for those.
+Send text the user copies with one tap: it lands as a clipboard bubble in the Hwip app, and tapping the bubble puts it on the device clipboard — nothing is copied before that tap. At most 96 KiB, measured as the server does (the text as JSON, UTF-8); longer text is refused with `BODY_TOO_LONG` before it is sent — use `hwip_file` with `content`. Not end-to-end encrypted (see [Encryption](#encryption)): do not use it for secrets (keys, tokens, passwords); use `hwip_notify` or `hwip_file` for those.
 
 ```
 text:           "npm install @hwip/mcp-server"
