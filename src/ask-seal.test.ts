@@ -601,4 +601,147 @@ describe('openAnswer — the answer label alone', () => {
     const response = await answerFrom({ answer: { ask: ASK_ID, exit: true } });
     expect(await seal.openAnswer(response as never, ASK_ID, undefined, depsFor())).toEqual({ ok: true, exit: true });
   });
+
+  it('refuses a secretAnswer or secretAsk replayed into openAnswer', async () => {
+    const { seal } = await asDevice(ASKER);
+    const secretReply = await answerFrom({ secretAnswer: { ask: ASK_ID, value: 'CANARY-SECRET-REPLAY' }, pad: '' });
+    expect(await seal.openAnswer(secretReply as never, ASK_ID, undefined, depsFor())).toEqual({ ok: false, cause: 'wrong-labels' });
+
+    const secretQ = await answerFrom({
+      title: 'T',
+      body: seal.SECRET_ASK_UPDATE_NOTICE,
+      secretAsk: { id: ASK_ID, device: 'dev_phone', prompt: 'Prompt' },
+    });
+    expect(await seal.openAnswer(secretQ as never, ASK_ID, undefined, depsFor())).toEqual({ ok: false, cause: 'wrong-labels' });
+  });
+});
+
+describe('prepareSecretAsk and openSecretAnswer (protocol secret-ask.md)', () => {
+  const ASK_ID = 'q7Zk2mV0wXb9Yc3dEfGhIg';
+  const CANARY = 'example-canary-value-do-not-leak';
+  const answerFrom = async (content: Record<string, unknown>, from: KeyPair = PHONE, deviceId = 'dev_phone') => ({
+    sealed: await sealAs(from, content as PushBodyInput, { dev_laptop: ASKER.publicKey }),
+    respondedDeviceId: deviceId,
+  });
+
+  it('seals a secret question with the exact protocol update notice and secretAsk label', async () => {
+    const { seal } = await asDevice(ASKER);
+    const prepared = await seal.prepareSecretAsk(
+      { title: 'proj · Stripe API key', prompt: 'Need test key for deploy.', placeholder: 'sk_test_…' },
+      depsFor(),
+    );
+    expect(prepared.kind).toBe('sealed');
+    if (prepared.kind !== 'sealed') return;
+    expect(prepared.askId).toBe(ASK_ID);
+    expect(Object.keys(prepared.fields.deviceKeyMap)).toEqual(['dev_phone']);
+
+    const phone = await asDevice(PHONE);
+    const opened = await phone.crypto.decryptPushBodyForDevice(
+      prepared.fields.body,
+      prepared.fields.deviceKeyMap.dev_phone!,
+      prepared.fields.senderPublicKey,
+    );
+    expect(opened.title).toBe('proj · Stripe API key');
+    expect(opened.body).toBe(
+      'Update the Hwip app to answer. This asks for a secret — do not paste it into a chat.\n'
+      + 'Hwip 앱을 업데이트해야 답할 수 있어요. 비밀값을 묻는 질문이에요 — 채팅에 붙여넣지 마세요.',
+    );
+    expect(opened.secretAsk).toEqual({
+      id: ASK_ID,
+      device: 'dev_laptop',
+      prompt: 'Need test key for deploy.',
+      placeholder: 'sk_test_…',
+    });
+    expect(opened.ask).toBeUndefined();
+  });
+
+  it('drops context attachment on prepareSecretAsk when over 48 KiB', async () => {
+    const { seal } = await asDevice(ASKER);
+    const attachment = async () => ({
+      context: {} as never,
+      meta: { iv: 'AAECAwQFBgcICQoL', name: 'ask-context.json', type: 'application/vnd.hwip.ask-context+json', size: 1 } as never,
+      file: { fileKey: 'files/1', fileName: 'file', fileType: 'application/octet-stream', fileSize: 1, iv: 'AAECAwQFBgcICQoL', deviceKeyMap: { dev_phone: 'wrapped' } } as never,
+    }) as never;
+    const sealOf = (body: string) => async () => ({ body, senderPublicKey: ASKER.publicKey, deviceKeyMap: { dev_phone: 'k' } });
+    const prepared = await seal.prepareSecretAsk(
+      { title: 'Key', prompt: 'Need key' },
+      depsFor({ attach: attachment, seal: sealOf('a'.repeat(48 * 1024 + 1)) as never }),
+    );
+    expect(prepared.kind).toBe('sealed');
+    if (prepared.kind !== 'sealed') return;
+    expect(prepared.files).toBeUndefined();
+  });
+
+  it('refuses secret prompt or placeholder over protocol limits', async () => {
+    const { seal } = await asDevice(ASKER);
+    expect(await seal.prepareSecretAsk({ title: 'Key', prompt: '' }, depsFor()))
+      .toEqual({ kind: 'refused', cause: 'secret-limits' });
+    expect(await seal.prepareSecretAsk({ title: 'Key', prompt: 'p'.repeat(2001) }, depsFor()))
+      .toEqual({ kind: 'refused', cause: 'secret-limits' });
+    expect(await seal.prepareSecretAsk({ title: 'Key', prompt: 'Need key', placeholder: 'h'.repeat(101) }, depsFor()))
+      .toEqual({ kind: 'refused', cause: 'secret-limits' });
+  });
+
+  it('opens a padded secret value untouched (whitespace, newlines, non-ASCII) and a declined reply', async () => {
+    const { seal } = await asDevice(ASKER);
+    const rawValue = '  ' + CANARY + '\n비밀값\r\n  ';
+    const baseLen = Buffer.byteLength(JSON.stringify({ secretAnswer: { ask: ASK_ID, value: rawValue }, pad: '' }), 'utf8');
+    const pad = '0'.repeat((4096 - (baseLen % 4096)) % 4096);
+    const valueReply = await answerFrom({ secretAnswer: { ask: ASK_ID, value: rawValue }, pad });
+    expect(await seal.openSecretAnswer(valueReply as never, ASK_ID, depsFor()))
+      .toEqual({ ok: true, kind: 'value', value: rawValue });
+
+    const declineReply = await answerFrom({ secretAnswer: { ask: ASK_ID, declined: true }, pad: '0'.repeat(4038) });
+    expect(await seal.openSecretAnswer(declineReply as never, ASK_ID, depsFor()))
+      .toEqual({ ok: true, kind: 'declined' });
+  });
+
+  it('rejects sender mismatch, unlisted peer, wrong ask id, normal answer, forbidden fields, and replayed question without leaking plaintext', async () => {
+    const { seal } = await asDevice(ASKER);
+
+    // Wrong sender key
+    const wrongSender = await answerFrom({ secretAnswer: { ask: ASK_ID, value: CANARY }, pad: '' }, STRANGER, 'dev_phone');
+    const r1 = await seal.openSecretAnswer(wrongSender as never, ASK_ID, depsFor());
+    expect(r1).toEqual({ ok: false, cause: 'sender-mismatch' });
+
+    // Unlisted peer
+    const unlisted = await answerFrom({ secretAnswer: { ask: ASK_ID, value: CANARY }, pad: '' }, STRANGER, 'dev_unknown');
+    const r2 = await seal.openSecretAnswer(unlisted as never, ASK_ID, depsFor());
+    expect(r2).toEqual({ ok: false, cause: 'peer-unlisted' });
+
+    // Wrong ask id
+    const wrongAsk = await answerFrom({ secretAnswer: { ask: 'other-ask', value: CANARY }, pad: '' });
+    const r3 = await seal.openSecretAnswer(wrongAsk as never, ASK_ID, depsFor());
+    expect(r3).toEqual({ ok: false, cause: 'wrong-labels' });
+
+    // Normal answer sent instead of secretAnswer
+    const normalAns = await answerFrom({ body: CANARY, answer: { ask: ASK_ID }, pad: '' });
+    const r4 = await seal.openSecretAnswer(normalAns as never, ASK_ID, depsFor());
+    expect(r4).toEqual({ ok: false, cause: 'wrong-labels' });
+
+    // secretAnswer with forbidden body/title/files
+    for (const bad of [
+      { body: CANARY, secretAnswer: { ask: ASK_ID, value: CANARY }, pad: '' },
+      { title: CANARY, secretAnswer: { ask: ASK_ID, value: CANARY }, pad: '' },
+      { files: [{ iv: 'A', name: 'f', type: 't', size: 1 }], secretAnswer: { ask: ASK_ID, value: CANARY }, pad: '' },
+    ]) {
+      const reply = await answerFrom(bad);
+      const res = await seal.openSecretAnswer(reply as never, ASK_ID, depsFor());
+      expect(res).toEqual({ ok: false, cause: 'wrong-labels' });
+      expect(JSON.stringify(res)).not.toContain(CANARY);
+      expect(seal.refusalMessage(res.ok ? 'wrong-labels' : res.cause)).not.toContain(CANARY);
+    }
+
+    // Replayed secretAsk question
+    const replayed = await answerFrom({
+      title: 'T',
+      body: seal.SECRET_ASK_UPDATE_NOTICE,
+      secretAsk: { id: ASK_ID, device: 'dev_laptop', prompt: 'P' },
+    });
+    expect(await seal.openSecretAnswer(replayed as never, ASK_ID, depsFor())).toEqual({ ok: false, cause: 'wrong-labels' });
+
+    for (const r of [r1, r2, r3, r4]) {
+      expect(JSON.stringify(r)).not.toContain(CANARY);
+    }
+  });
 });

@@ -351,6 +351,10 @@ export const encryptPushBodyForDevices = async (
 }> => {
   if (!cachedKeyPair || !cachedExportedPublicKey) throw new Error('Crypto not initialized');
   assertAskWithinLimits(input.ask);
+  assertSecretAskWithinLimits(input.secretAsk);
+  if (input.secretAsk && (input.ask || input.answer || input.cmd || input.secretAnswer)) {
+    throw new Error('secretAsk cannot be combined with ask, answer, cmd, or secretAnswer');
+  }
 
   const messageKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -365,6 +369,9 @@ export const encryptPushBodyForDevices = async (
         cmd: input.cmd,
         ask: input.ask,
         answer: input.answer,
+        secretAsk: input.secretAsk,
+        secretAnswer: input.secretAnswer,
+        pad: input.pad,
         files: input.files,
         keys: input.keys,
         ifPrompt: input.ifPrompt,
@@ -542,6 +549,19 @@ export interface SealedAnswerLabel {
   exit?: true;
 }
 
+/** The label a sealed secret question carries inside its body (protocol `secret-ask.md`). */
+export interface SealedSecretAskLabel {
+  id: string;
+  device: string;
+  prompt: string;
+  placeholder?: string;
+}
+
+/** The label a sealed secret answer carries: either the raw value (never trimmed) or a decline. */
+export type SealedSecretAnswerLabel =
+  | { ask: string; value: string }
+  | { ask: string; declined: true };
+
 /** What `encryptPushBodyForDevices` seals. Keys left out are left out of the plaintext JSON. */
 export interface PushBodyInput {
   title?: string;
@@ -550,6 +570,9 @@ export interface PushBodyInput {
   cmd?: SealedCommandLabel;
   ask?: SealedAskLabel;
   answer?: SealedAnswerLabel;
+  secretAsk?: SealedSecretAskLabel;
+  secretAnswer?: SealedSecretAnswerLabel;
+  pad?: string;
   files?: SealedFileMeta[];
   /**
    * Named keys (the blocked prompt's answer) inside a sealed command. Only
@@ -580,6 +603,9 @@ const MAX_ACTION_ID_CHARS = 64;
 const MAX_ACTION_LABEL_CHARS = 100;
 const MAX_ACTION_PROMPT_CHARS = 500;
 const MAX_ASK_ID_CHARS = 128;
+const MAX_SECRET_PROMPT_CHARS = 2000;
+const MAX_SECRET_PLACEHOLDER_CHARS = 100;
+const MAX_SECRET_VALUE_CHARS = 8192;
 /** Most files the summary lists, and the longest path it shows (bytes): the summary rides in a size-capped body. */
 const MAX_CONTEXT_LISTED = 20;
 const MAX_CONTEXT_PATH_BYTES = 128;
@@ -611,6 +637,30 @@ const assertAskWithinLimits = (ask: SealedAskLabel | undefined): void => {
 
 /** The `code` of the errors above that a shorter choice list fixes. */
 export const ASK_CHOICES_CODE = 'ask-choices-over-limits';
+
+/** The `code` of the errors below that a shorter secret prompt or placeholder fixes. */
+export const SECRET_ASK_LIMITS_CODE = 'secret-ask-over-limits';
+
+/**
+ * Refuse a secret question whose label is past the protocol's UTF-16 limits
+ * before sealing, so the phone never receives a label it would drop.
+ */
+const assertSecretAskWithinLimits = (secretAsk: SealedSecretAskLabel | undefined): void => {
+  if (!secretAsk) return;
+  if (secretAsk.id.length === 0 || secretAsk.id.length > MAX_ASK_ID_CHARS) {
+    throw new Error(`secret ask id must be 1 to ${MAX_ASK_ID_CHARS} characters`);
+  }
+  if (!ASK_DEVICE_ID.test(secretAsk.device)) {
+    throw new Error('secret ask device id is not a device id');
+  }
+  const overLimit = (message: string) => Object.assign(new Error(message), { code: SECRET_ASK_LIMITS_CODE });
+  if (secretAsk.prompt.length === 0 || secretAsk.prompt.length > MAX_SECRET_PROMPT_CHARS) {
+    throw overLimit(`a secret prompt must be 1 to ${MAX_SECRET_PROMPT_CHARS} characters`);
+  }
+  if (secretAsk.placeholder !== undefined && secretAsk.placeholder.length > MAX_SECRET_PLACEHOLDER_CHARS) {
+    throw overLimit(`a secret placeholder must be at most ${MAX_SECRET_PLACEHOLDER_CHARS} characters`);
+  }
+};
 
 /** Named keys inside a sealed command: non-empty strings only, like the cli socket path's
  * `isKeyList` — the listener allowlists the names. */
@@ -742,14 +792,61 @@ const answerLabel = (value: unknown): SealedAnswerLabel | undefined => {
   return label;
 };
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const hasOwnDefined = (obj: Record<string, unknown>, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+
+const secretAskLabel = (value: unknown): SealedSecretAskLabel | undefined => {
+  if (!isPlainRecord(value)) return undefined;
+  if (!('id' in value) || !('device' in value) || !('prompt' in value)) return undefined;
+  const { id, device, prompt } = value;
+  if (typeof id !== 'string' || typeof device !== 'string' || typeof prompt !== 'string') return undefined;
+  if (id === '' || id.length > MAX_ASK_ID_CHARS || !ASK_DEVICE_ID.test(device)) return undefined;
+  if (prompt === '' || prompt.length > MAX_SECRET_PROMPT_CHARS) return undefined;
+  const label: SealedSecretAskLabel = { id, device, prompt };
+  if ('placeholder' in value && value.placeholder !== undefined) {
+    if (typeof value.placeholder !== 'string' || value.placeholder.length > MAX_SECRET_PLACEHOLDER_CHARS) return undefined;
+    label.placeholder = value.placeholder;
+  }
+  return label;
+};
+
+const secretAnswerLabel = (value: unknown): SealedSecretAnswerLabel | undefined => {
+  if (!isPlainRecord(value)) return undefined;
+  if (!('ask' in value)) return undefined;
+  const { ask } = value;
+  if (typeof ask !== 'string' || ask === '' || ask.length > MAX_ASK_ID_CHARS) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length !== 2) return undefined;
+  const hasValue = Object.prototype.hasOwnProperty.call(value, 'value');
+  const hasDeclined = Object.prototype.hasOwnProperty.call(value, 'declined');
+  if (hasValue === hasDeclined) return undefined;
+  if (hasValue) {
+    const secret = value.value;
+    if (typeof secret !== 'string' || secret.length === 0 || secret.length > MAX_SECRET_VALUE_CHARS) return undefined;
+    return { ask, value: secret };
+  }
+  if (value.declined !== true) return undefined;
+  return { ask, declined: true };
+};
+
+/** Top-level keys forbidden alongside `secretAnswer` (`pad` is allowed and ignored). */
+const SECRET_ANSWER_FORBIDDEN_KEYS = [
+  'title', 'body', 'url', 'cmd', 'ask', 'answer', 'secretAsk', 'files', 'keys', 'ifPrompt', 'context',
+] as const;
+
 /**
  * Decrypt a push body sealed by `encryptPushBodyForDevices` (any client's
  * twin of it) for this device: `body` is the JSON `{ ciphertext, iv }`
  * envelope, the message key comes out of this device's `deviceKeyMap` slot.
  * Returns the `{ title, body, url }` the sender put in, the `cmd` label of a
- * sealed command, the `ask` / `answer` label of a sealed question / answer and
- * the `files` list and the `context` summary — each only when well formed. `context` is read from any body;
- * whether it belongs there (a question) is the caller's to decide.
+ * sealed command, the `ask` / `answer` / `secretAsk` / `secretAnswer` labels and
+ * the `files` list and the `context` summary — each only when well formed. `pad` on a
+ * secret answer is ignored; conflicting labels or forbidden fields alongside `secretAnswer`
+ * cause the label to be dropped. `context` is read from any body; whether it belongs there
+ * (a question) is the caller's to decide.
  */
 export const decryptPushBodyForDevice = async (
   body: string,
@@ -762,6 +859,8 @@ export const decryptPushBodyForDevice = async (
   cmd?: SealedCommandLabel;
   ask?: SealedAskLabel;
   answer?: SealedAnswerLabel;
+  secretAsk?: SealedSecretAskLabel;
+  secretAnswer?: SealedSecretAnswerLabel;
   files?: SealedFileMeta[];
   keys?: string[];
   ifPrompt?: string;
@@ -780,16 +879,48 @@ export const decryptPushBodyForDevice = async (
   );
   // A SyntaxError from JSON.parse quotes the start of the text it could not read, and this text
   // is authenticated plaintext: the message must not carry it. Same for the TypeError of `null`.
-  let parsed: { title?: unknown; body?: unknown; url?: unknown; cmd?: unknown; ask?: unknown; answer?: unknown; files?: unknown; keys?: unknown; ifPrompt?: unknown; context?: unknown };
+  let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(plaintext)) as typeof parsed;
-  } catch {
+    const raw: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+    if (!isPlainRecord(raw)) throw new Error('not-object');
+    parsed = raw;
+  } catch (err) {
+    if (err instanceof Error && err.message === 'not-object') {
+      throw new Error('sealed body is not a JSON object');
+    }
     throw new Error('sealed body is not JSON');
   }
-  if (typeof parsed !== 'object' || parsed === null) throw new Error('sealed body is not a JSON object');
   // Every field is type-checked below; a wrong shape is dropped, not trusted.
   const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-  return { title: str(parsed.title), body: str(parsed.body), url: str(parsed.url), cmd: commandLabel(parsed.cmd), ask: askLabel(parsed.ask), answer: answerLabel(parsed.answer), files: fileMetas(parsed.files), keys: sealedKeys(parsed.keys), ifPrompt: str(parsed.ifPrompt), context: askContext(parsed.context) };
+  const parsedFiles = fileMetas(parsed.files);
+  const hasSecretAskKey = hasOwnDefined(parsed, 'secretAsk');
+  const hasSecretAnswerKey = hasOwnDefined(parsed, 'secretAnswer');
+  const secretAskConflict = hasOwnDefined(parsed, 'ask') || hasOwnDefined(parsed, 'answer') || hasOwnDefined(parsed, 'cmd') || hasSecretAnswerKey;
+  const secretAskBadFiles = hasOwnDefined(parsed, 'files') && (!parsedFiles || parsedFiles.length > 1);
+  const secretAsk = !hasSecretAskKey || secretAskConflict || secretAskBadFiles ? undefined : secretAskLabel(parsed.secretAsk);
+  const secretAnswerConflict = SECRET_ANSWER_FORBIDDEN_KEYS.some((key) => hasOwnDefined(parsed, key));
+  const secretAnswer = !hasSecretAnswerKey || secretAnswerConflict ? undefined : secretAnswerLabel(parsed.secretAnswer);
+  // A payload carrying `secretAnswer` with forbidden fields returns no decrypted fields at all,
+  // so no caller can accidentally inspect or log plaintext from a malformed secret reply.
+  if (hasSecretAnswerKey && secretAnswerConflict) {
+    return {};
+  }
+  // A payload carrying a secret label never also reads as a normal ask, answer, or command.
+  const normalLabelBlocked = hasSecretAskKey || hasSecretAnswerKey;
+  return {
+    title: str(parsed.title),
+    body: str(parsed.body),
+    url: str(parsed.url),
+    cmd: normalLabelBlocked ? undefined : commandLabel(parsed.cmd),
+    ask: normalLabelBlocked ? undefined : askLabel(parsed.ask),
+    answer: normalLabelBlocked ? undefined : answerLabel(parsed.answer),
+    ...(secretAsk ? { secretAsk } : {}),
+    ...(secretAnswer ? { secretAnswer } : {}),
+    files: parsedFiles,
+    keys: sealedKeys(parsed.keys),
+    ifPrompt: str(parsed.ifPrompt),
+    context: askContext(parsed.context),
+  };
 };
 
 // ─── Comparing device keys ───

@@ -17,6 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   ASK_CHOICES_CODE,
+  SECRET_ASK_LIMITS_CODE,
   decryptPushBodyForDevice,
   encryptPushBodyForDevices,
   samePublicKey,
@@ -31,10 +32,25 @@ import { APP_LOGIN_REQUIRED, hasAppDevice } from './push-audience.js';
 import { ensureSelfListed, unregisteredText, type Register, type RegisterWhy } from './self-register.js';
 import { observeDevices } from './trust-pins.js';
 
+/**
+ * Fixed fallback notice put in the sealed `body` of a secret ask for older apps
+ * that do not know `secretAsk` (protocol `secret-ask.md`). New apps discard `body`
+ * and render `title` + `secretAsk.prompt`.
+ */
+export const SECRET_ASK_UPDATE_NOTICE =
+  'Update the Hwip app to answer. This asks for a secret — do not paste it into a chat.\n'
+  + 'Hwip 앱을 업데이트해야 답할 수 있어요. 비밀값을 묻는 질문이에요 — 채팅에 붙여넣지 마세요.';
+
 export interface AskQuestion {
   title: string;
   body?: string;
   actions?: { id: string; label: string; style?: string; prompt?: string }[];
+  placeholder?: string;
+}
+
+export interface SecretAskQuestion {
+  title: string;
+  prompt: string;
   placeholder?: string;
 }
 
@@ -99,6 +115,7 @@ export type AskRefusal =
   | 'self-unlisted'
   | 'no-recipients'
   | 'too-large'
+  | 'secret-limits'
   | 'encrypt'
   | 'not-sealed'
   | 'peer-unlisted'
@@ -118,6 +135,7 @@ const REFUSAL_TEXT: Record<AskRefusal, string> = {
   'self-unlisted': unregisteredText('question'),
   'no-recipients': 'no other device lists a key to seal the question for; the question was not sent',
   'too-large': 'a choice id is over 64 characters, a choice label over 100, or there are more than 10 choices; shorten them (the question was not sent)',
+  'secret-limits': 'the secret prompt must be 1 to 2000 characters and the placeholder at most 100; shorten them (the question was not sent)',
   'encrypt': 'sealing the question failed; the question was not sent',
   'not-sealed': 'the answer to a sealed question was not sealed; ignored',
   'peer-unlisted': 'the answer came from a device the account does not list; ignored',
@@ -137,9 +155,18 @@ export type PreparedAsk =
   | { kind: 'sealed'; askId: string; fields: SealedFields; offered: string[] | undefined; files?: AskWireFile[] }
   | { kind: 'refused'; cause: AskRefusal; why?: RegisterWhy };
 
+export type PreparedSecretAsk =
+  | { kind: 'sealed'; askId: string; fields: SealedFields; files?: AskWireFile[] }
+  | { kind: 'refused'; cause: AskRefusal; why?: RegisterWhy };
+
 export type OpenedAnswer =
   /** `files` comes with the key that sealed them, which opens each file's slot (answer-files.ts). */
   | { ok: true; actionId?: string; value?: string; exit?: true; files?: SealedFileMeta[]; senderPublicKey?: string }
+  | { ok: false; cause: AskRefusal };
+
+export type OpenedSecretAnswer =
+  | { ok: true; kind: 'value'; value: string }
+  | { ok: true; kind: 'declined' }
   | { ok: false; cause: AskRefusal };
 
 const defaultAskId = (): string => randomBytes(16).toString('base64url');
@@ -159,14 +186,24 @@ const isConfigFailure = (err: unknown): boolean => {
 };
 
 
-export const prepareAsk = async (question: AskQuestion, deps: AskSealDeps): Promise<PreparedAsk> => {
+type ReadySealContext =
+  | {
+    ok: true;
+    self: { deviceId: string; publicKey: string };
+    recipients: DeviceRecipient[];
+    attachment: AskAttachment | null;
+    askId: string;
+  }
+  | { ok: false; cause: AskRefusal; why?: RegisterWhy };
+
+const prepareSealContext = async (deps: AskSealDeps): Promise<ReadySealContext> => {
   try {
     await deps.loadKeys();
   } catch {
-    return { kind: 'refused', cause: 'keystore' };
+    return { ok: false, cause: 'keystore' };
   }
   const self = deps.self();
-  if (!self) return { kind: 'refused', cause: 'keystore' };
+  if (!self) return { ok: false, cause: 'keystore' };
 
   let devices: DeviceEntry[];
   try {
@@ -174,25 +211,48 @@ export const prepareAsk = async (question: AskQuestion, deps: AskSealDeps): Prom
     if (!Array.isArray(devices)) throw new Error('not a list');
   } catch (err) {
     if (isConfigFailure(err)) throw err;
-    return { kind: 'refused', cause: 'devices' };
+    return { ok: false, cause: 'devices' };
   }
-  if (!hasAppDevice(devices)) return { kind: 'refused', cause: 'no-app' };
+  if (!hasAppDevice(devices)) return { ok: false, cause: 'no-app' };
   // The phone seals its answer for the computer named in the question, found by id in the same list.
   const listing = await ensureSelfListed(devices, self, deps.register);
-  if (!listing.ok) return { kind: 'refused', cause: 'self-unlisted', why: listing.why };
+  if (!listing.ok) return { ok: false, cause: 'self-unlisted', why: listing.why };
   devices = listing.devices;
 
   // Who may read the question: every listed device with a key but this machine. Trust never stops it (F16).
   observeDevices(deps.trustPath, devices, { selfId: self.deviceId });
   const recipients: DeviceRecipient[] = selectRecipients(devices).filter((d) => d.deviceId !== self.deviceId);
-  if (recipients.length === 0) return { kind: 'refused', cause: 'no-recipients' };
+  if (recipients.length === 0) return { ok: false, cause: 'no-recipients' };
 
   // The context never stops a question: an ask that cannot attach still has to ask (the live `attach` says why on stderr).
   const attachment = deps.attach ? await deps.attach(recipients).catch(() => null) : null;
-
   const askId = (deps.newAskId ?? defaultAskId)();
+  return { ok: true, self, recipients, attachment, askId };
+};
+
+const sealWithContextFallback = async (
+  sealWith: (context: SealedAskContext | undefined, attached: AskAttachment | null) => Promise<SealedFields & { isEncrypted: true }>,
+  attachment: AskAttachment | null,
+): Promise<{ sealed: SealedFields & { isEncrypted: true }; attached: AskAttachment | null }> => {
+  let sealed = await sealWith(attachment?.context, attachment);
+  // The server refuses a longer envelope whole: the summary goes before the question does, then the attachment's name.
+  let attached = attachment;
+  const over = () => attached !== null && Buffer.byteLength(sealed.body) > ASK_BODY_MAX_BYTES;
+  if (over() && attached?.context) sealed = await sealWith(undefined, attached);
+  if (over()) {
+    attached = null;
+    sealed = await sealWith(undefined, null);
+  }
+  return { sealed, attached };
+};
+
+export const prepareAsk = async (question: AskQuestion, deps: AskSealDeps): Promise<PreparedAsk> => {
+  const ready = await prepareSealContext(deps);
+  if (!ready.ok) return { kind: 'refused', cause: ready.cause, why: ready.why };
+
+  const { self, recipients, attachment, askId } = ready;
   const actions = question.actions;
-  const sealWith = (context: SealedAskContext | undefined, attached = attachment) => (deps.seal ?? encryptPushBodyForDevices)(
+  const sealWith = (context: SealedAskContext | undefined, attached: AskAttachment | null) => (deps.seal ?? encryptPushBodyForDevices)(
     {
       title: question.title,
       body: question.body,
@@ -208,15 +268,7 @@ export const prepareAsk = async (question: AskQuestion, deps: AskSealDeps): Prom
     recipients,
   );
   try {
-    let sealed = await sealWith(attachment?.context);
-    // The server refuses a longer envelope whole: the summary goes before the question does, then the attachment's name.
-    let attached = attachment;
-    const over = () => attached !== null && Buffer.byteLength(sealed.body) > ASK_BODY_MAX_BYTES;
-    if (over() && attached?.context) sealed = await sealWith(undefined);
-    if (over()) {
-      attached = null;
-      sealed = await sealWith(undefined, null);
-    }
+    const { sealed, attached } = await sealWithContextFallback(sealWith, attachment);
     return {
       kind: 'sealed',
       askId,
@@ -231,25 +283,55 @@ export const prepareAsk = async (question: AskQuestion, deps: AskSealDeps): Prom
   }
 };
 
+export const prepareSecretAsk = async (question: SecretAskQuestion, deps: AskSealDeps): Promise<PreparedSecretAsk> => {
+  const ready = await prepareSealContext(deps);
+  if (!ready.ok) return { kind: 'refused', cause: ready.cause, why: ready.why };
+
+  const { self, recipients, attachment, askId } = ready;
+  const sealWith = (context: SealedAskContext | undefined, attached: AskAttachment | null) => (deps.seal ?? encryptPushBodyForDevices)(
+    {
+      title: question.title,
+      body: SECRET_ASK_UPDATE_NOTICE,
+      secretAsk: {
+        id: askId,
+        device: self.deviceId,
+        prompt: question.prompt,
+        ...(question.placeholder !== undefined ? { placeholder: question.placeholder } : {}),
+      },
+      ...(attached ? { files: [attached.meta] } : {}),
+      ...(context ? { context } : {}),
+    },
+    recipients,
+  );
+  try {
+    const { sealed, attached } = await sealWithContextFallback(sealWith, attachment);
+    return {
+      kind: 'sealed',
+      askId,
+      fields: { body: sealed.body, senderPublicKey: sealed.senderPublicKey, deviceKeyMap: sealed.deviceKeyMap },
+      ...(attached ? { files: [attached.file] } : {}),
+    };
+  } catch (err) {
+    if (err instanceof Error && (err as { code?: unknown }).code === SECRET_ASK_LIMITS_CODE) {
+      return { kind: 'refused', cause: 'secret-limits' };
+    }
+    return { kind: 'refused', cause: 'encrypt' };
+  }
+};
+
 const PEER_REFUSALS = {
   unlisted: 'peer-unlisted',
   devices_unavailable: 'peer-unusable',
 } as const;
 
-/**
- * Open the answer the phone sealed. It counts only when every step holds:
- * the answering device's key is believed (`peerKeyOf`, asked without `self` so
- * this machine's own key can never vouch for the answer), the envelope was
- * sealed with exactly that key, it opens with this machine's slot, and it is
- * an `answer` for this question's id — and not a question or command label,
- * which would be the question envelope this machine sent, played back.
- */
-export const openAnswer = async (
+type DecryptedResponse =
+  | { ok: true; opened: Awaited<ReturnType<typeof decryptPushBodyForDevice>>; senderPublicKey: string }
+  | { ok: false; cause: AskRefusal };
+
+const decryptVerifiedResponse = async (
   response: { sealed?: unknown; respondedDeviceId?: unknown } | undefined,
-  askId: string,
-  offered: string[] | undefined,
   deps: AskSealDeps,
-): Promise<OpenedAnswer> => {
+): Promise<DecryptedResponse> => {
   const sealed = response?.sealed;
   const from = response?.respondedDeviceId;
   if (!isSealedFields(sealed) || typeof from !== 'string') return { ok: false, cause: 'not-sealed' };
@@ -266,13 +348,34 @@ export const openAnswer = async (
   const slot = self ? sealed.deviceKeyMap[self.deviceId] : undefined;
   if (typeof slot !== 'string') return { ok: false, cause: 'no-slot' };
 
-  let opened: Awaited<ReturnType<typeof decryptPushBodyForDevice>>;
   try {
-    opened = await (deps.open ?? decryptPushBodyForDevice)(sealed.body, slot, sealed.senderPublicKey);
+    const opened = await (deps.open ?? decryptPushBodyForDevice)(sealed.body, slot, sealed.senderPublicKey);
+    return { ok: true, opened, senderPublicKey: sealed.senderPublicKey };
   } catch {
     return { ok: false, cause: 'unreadable' };
   }
-  if (!opened.answer || opened.answer.ask !== askId || opened.ask || opened.cmd) return { ok: false, cause: 'wrong-labels' };
+};
+
+/**
+ * Open the answer the phone sealed. It counts only when every step holds:
+ * the answering device's key is believed (`peerKeyOf`, asked without `self` so
+ * this machine's own key can never vouch for the answer), the envelope was
+ * sealed with exactly that key, it opens with this machine's slot, and it is
+ * an `answer` for this question's id — and not a question, secret, or command label,
+ * which would be the question envelope this machine sent, played back.
+ */
+export const openAnswer = async (
+  response: { sealed?: unknown; respondedDeviceId?: unknown } | undefined,
+  askId: string,
+  offered: string[] | undefined,
+  deps: AskSealDeps,
+): Promise<OpenedAnswer> => {
+  const decrypted = await decryptVerifiedResponse(response, deps);
+  if (!decrypted.ok) return decrypted;
+  const { opened, senderPublicKey } = decrypted;
+  if (!opened.answer || opened.answer.ask !== askId || opened.ask || opened.cmd || opened.secretAsk || opened.secretAnswer) {
+    return { ok: false, cause: 'wrong-labels' };
+  }
 
   const { actionId, exit } = opened.answer;
   if (actionId !== undefined && (offered === undefined || !offered.includes(actionId))) return { ok: false, cause: 'unknown-action' };
@@ -284,8 +387,50 @@ export const openAnswer = async (
     ...(actionId === undefined ? {} : { actionId }),
     ...(opened.body ? { value: opened.body } : {}),
     ...(exit === true ? { exit } : {}),
-    ...(files ? { files, senderPublicKey: sealed.senderPublicKey } : {}),
+    ...(files ? { files, senderPublicKey } : {}),
   };
+};
+
+/**
+ * Open the sealed reply to a secret ask (protocol `secret-ask.md`). Verifies the
+ * answering device's key the same way as `openAnswer`, accepts only a pure
+ * `secretAnswer` matching `askId`, and never quotes any decrypted field on refusal.
+ */
+export const openSecretAnswer = async (
+  response: { sealed?: unknown; respondedDeviceId?: unknown } | undefined,
+  askId: string,
+  deps: AskSealDeps,
+): Promise<OpenedSecretAnswer> => {
+  const decrypted = await decryptVerifiedResponse(response, deps);
+  if (!decrypted.ok) return decrypted;
+  const { opened } = decrypted;
+  if (
+    !opened.secretAnswer
+    || opened.secretAnswer.ask !== askId
+    || opened.ask
+    || opened.answer
+    || opened.cmd
+    || opened.secretAsk
+    || opened.title !== undefined
+    || opened.body !== undefined
+    || opened.url !== undefined
+    || opened.files !== undefined
+    || opened.keys !== undefined
+    || opened.ifPrompt !== undefined
+    || opened.context !== undefined
+  ) {
+    return { ok: false, cause: 'wrong-labels' };
+  }
+  const secret = opened.secretAnswer;
+  const hasDeclined = 'declined' in secret;
+  const hasValue = 'value' in secret;
+  if (hasDeclined && !hasValue && secret.declined === true) {
+    return { ok: true, kind: 'declined' };
+  }
+  if (hasValue && !hasDeclined && typeof secret.value === 'string' && secret.value.length > 0) {
+    return { ok: true, kind: 'value', value: secret.value };
+  }
+  return { ok: false, cause: 'wrong-labels' };
 };
 
 const isSealedFields = (value: unknown): value is SealedFields =>
