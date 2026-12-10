@@ -363,6 +363,7 @@ export const encryptPushBodyForDevices = async (
     messageKey,
     new TextEncoder().encode(
       JSON.stringify({
+        from: input.from,
         title: input.title,
         body: input.body,
         url: input.url,
@@ -564,6 +565,8 @@ export type SealedSecretAnswerLabel =
 
 /** What `encryptPushBodyForDevices` seals. Keys left out are left out of the plaintext JSON. */
 export interface PushBodyInput {
+  /** The device id of the machine that sealed this body: what the receiver checks the sender's key against. */
+  from?: string;
   title?: string;
   body?: string;
   url?: string;
@@ -865,6 +868,7 @@ export const decryptPushBodyForDevice = async (
   keys?: string[];
   ifPrompt?: string;
   context?: SealedAskContext;
+  from?: string;
 }> => {
   const envelope = JSON.parse(body) as { ciphertext?: unknown; iv?: unknown }; // fields are type-checked on the next line
   if (typeof envelope.ciphertext !== 'string' || typeof envelope.iv !== 'string') {
@@ -920,6 +924,7 @@ export const decryptPushBodyForDevice = async (
     keys: sealedKeys(parsed.keys),
     ifPrompt: str(parsed.ifPrompt),
     context: askContext(parsed.context),
+    from: str(parsed.from),
   };
 };
 

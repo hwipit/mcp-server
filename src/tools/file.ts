@@ -147,17 +147,16 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
           ? await encryptFileInChunksForDevices(typeof payload.body === 'string' ? Buffer.from(payload.body) : payload.body, recipients)
           : await encryptFileForDevices(payload.body, recipients));
       }
-      // A file sealed in chunks is known by the sealed file list, which names every file of the push, in order.
-      const metas: SealedFileMeta[] | undefined = files.some((f) => f.chunk !== undefined)
-        ? files.map((f, i) => ({
-          iv: f.iv,
-          name: payloads[i].fileName,
-          type: inferMimeType(payloads[i].fileName),
-          size: payloads[i].size,
-          ...(f.chunk !== undefined ? { chunk: f.chunk } : {}),
-        }))
-        : undefined;
-      sealed = { files, push: await encryptPushBodyForDevices({ title: pushTitle, ...(metas ? { files: metas } : {}) }, recipients) };
+      // The sealed list names every file of the push, in order, so the listener can bind the attachments to the
+      // sealed body; `from` names the machine that sealed it, so the listener can check that machine's key.
+      const metas: SealedFileMeta[] = files.map((f, i) => ({
+        iv: f.iv,
+        name: payloads[i].fileName,
+        type: inferMimeType(payloads[i].fileName),
+        size: payloads[i].size,
+        ...(f.chunk !== undefined ? { chunk: f.chunk } : {}),
+      }));
+      sealed = { files, push: await encryptPushBodyForDevices({ from: listenerDeviceId(), title: pushTitle, files: metas }, recipients) };
     } catch (err) {
       console.error('[Crypto] Sealing the file failed:', err);
       return { refused: errorResult({ error: E2E_REQUIRED, message: sealFailed('sealing the file failed') }) };
