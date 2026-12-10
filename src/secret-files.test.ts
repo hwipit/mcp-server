@@ -113,7 +113,7 @@ describe('writeSecretFile', () => {
     }
     expect(existsSync(join(realTarget, 'hevt_01JTESTSECRET0005'))).toBe(false);
 
-    // Symlinked parent (~/.hwip)
+    // Symlinked parent (~/.hwip), both when secrets subdir does not exist and when it already exists
     const symParentHome = join(TMP, 'sym-parent');
     mkdirSync(symParentHome, { recursive: true });
     symlinkSync(realTarget, join(symParentHome, '.hwip'));
@@ -123,6 +123,15 @@ describe('writeSecretFile', () => {
       expect(symParentRes.code).toBe('ELOOP');
       expect(JSON.stringify(symParentRes)).not.toContain(CANARY);
     }
+
+    mkdirSync(join(realTarget, 'secrets'), { recursive: true, mode: 0o700 });
+    const symParentExistingRes = writeSecretFile('hevt_01JTESTSECRET0006B', CANARY, { dir: join(symParentHome, '.hwip', 'secrets') });
+    expect(symParentExistingRes.ok).toBe(false);
+    if (!symParentExistingRes.ok) {
+      expect(symParentExistingRes.code).toBe('ELOOP');
+      expect(JSON.stringify(symParentExistingRes)).not.toContain(CANARY);
+    }
+    expect(existsSync(join(realTarget, 'secrets', 'hevt_01JTESTSECRET0006B'))).toBe(false);
 
     // Dangling and live symlinks at target file path
     const realDir = join(TMP, 'real-secrets');
@@ -236,5 +245,18 @@ describe('sweepExpiredSecrets', () => {
 
     expect(sweepExpiredSecrets({ dir, now })).toBe(0);
     expect(existsSync(oldFile)).toBe(true);
+
+    // Symlinked parent (~/.hwip) whose target already has a secrets subdir with an expired file
+    const symParentHome = join(TMP, 'sweep-sym-parent');
+    const targetSub = join(realTarget, 'secrets');
+    mkdirSync(targetSub, { recursive: true, mode: 0o700 });
+    const oldInSub = join(targetSub, 'hevt_should_stay_parent');
+    writeFileSync(oldInSub, 'stay');
+    utimesSync(oldInSub, oldTime, oldTime);
+    mkdirSync(symParentHome, { recursive: true });
+    symlinkSync(realTarget, join(symParentHome, '.hwip'));
+
+    expect(sweepExpiredSecrets({ dir: join(symParentHome, '.hwip', 'secrets'), now })).toBe(0);
+    expect(existsSync(oldInSub)).toBe(true);
   });
 });

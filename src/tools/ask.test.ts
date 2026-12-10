@@ -1218,6 +1218,27 @@ describe('hwip_ask secret: true', () => {
         expect(parse(result)).toEqual({ declined: true, timedOut: false, hwipState: 'REMOTE' });
     });
 
+    it('never suggests asking in chat when a secret ask or reply is refused', async () => {
+        const { run } = setupSecret('hevt_01JSECRET_REFUSED');
+
+        sealMock.prepareSecretAsk.mockResolvedValueOnce({ kind: 'refused', cause: 'no-recipients' });
+        const sendRefused = await run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+        expect(sendRefused.isError).toBe(true);
+        const sendOut = parse(sendRefused);
+        expect(sendOut.error).toBe('SEALED_ASK_FAILED');
+        expect(sendOut.suggestion).not.toMatch(/ask in this chat/i);
+        expect(sendOut.suggestion).toMatch(/never ask the user to paste a secret into chat/i);
+
+        polled.mockResolvedValueOnce(event({ eventId: 'hevt_01JSECRET_REFUSED', status: 'responded', response: {} }));
+        sealMock.openSecretAnswer.mockResolvedValueOnce({ ok: false, cause: 'wrong-labels' });
+        const replyRefused = await run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+        expect(replyRefused.isError).toBe(true);
+        const replyOut = parse(replyRefused);
+        expect(replyOut.error).toBe('SEALED_ASK_FAILED');
+        expect(replyOut.suggestion).not.toMatch(/ask in this chat/i);
+        expect(replyOut.suggestion).toMatch(/never ask the user to paste a secret into chat/i);
+    });
+
     // AC-4: grep across all captured outputs (tool results, console logs, stderr, stdout) proves
     // the real secret value never appears anywhere outside the 0600 secret file.
     it('redacts the secret value from every tool result, log, stderr, stdout, and error path (verified with grep)', async () => {

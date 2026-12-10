@@ -87,12 +87,38 @@ const safeErrnoCode = (err: unknown): string => {
   return 'EIO';
 };
 
+const checkParentDir = (
+  dir: string,
+  io: Pick<SecretFileFs, 'lstatSync'>,
+): { ok: true } | { ok: false; code: string; message: string } => {
+  // Check immediate parent before touching `dir` so a symlinked ~/.hwip is refused
+  // even when its target already contains a `secrets` subdirectory.
+  try {
+    const parent = io.lstatSync(dirname(dir));
+    if (parent.isSymbolicLink()) {
+      return { ok: false, code: 'ELOOP', message: 'refused to write secret file: parent directory is a symlink' };
+    }
+    if (!parent.isDirectory()) {
+      return { ok: false, code: 'ENOTDIR', message: 'refused to write secret file: parent path is not a directory' };
+    }
+  } catch (parentErr) {
+    if (safeErrnoCode(parentErr) !== 'ENOENT') {
+      const pCode = safeErrnoCode(parentErr);
+      return { ok: false, code: pCode, message: `could not inspect secrets parent directory (${pCode})` };
+    }
+  }
+  return { ok: true };
+};
+
 const ensurePrivateDir = (
   dir: string,
   io: SecretFileFs,
   isPosix: boolean,
   myUid: number | undefined,
 ): { ok: true } | { ok: false; code: string; message: string } => {
+  const parentCheck = checkParentDir(dir, io);
+  if (!parentCheck.ok) return parentCheck;
+
   let existed = false;
   try {
     const st = io.lstatSync(dir);
@@ -121,21 +147,6 @@ const ensurePrivateDir = (
     const code = safeErrnoCode(err);
     if (code !== 'ENOENT') {
       return { ok: false, code, message: `could not inspect secrets directory (${code})` };
-    }
-    // Check immediate parent so we do not follow a symlinked ~/.hwip directory.
-    try {
-      const parent = io.lstatSync(dirname(dir));
-      if (parent.isSymbolicLink()) {
-        return { ok: false, code: 'ELOOP', message: 'refused to write secret file: parent directory is a symlink' };
-      }
-      if (!parent.isDirectory()) {
-        return { ok: false, code: 'ENOTDIR', message: 'refused to write secret file: parent path is not a directory' };
-      }
-    } catch (parentErr) {
-      if (safeErrnoCode(parentErr) !== 'ENOENT') {
-        const pCode = safeErrnoCode(parentErr);
-        return { ok: false, code: pCode, message: `could not inspect secrets parent directory (${pCode})` };
-      }
     }
     try {
       io.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -246,6 +257,7 @@ export const sweepExpiredSecrets = (options: SweepSecretOptions = {}): number =>
 
   let removed = 0;
   try {
+    if (!checkParentDir(dir, io).ok) return 0;
     const dirStat = io.lstatSync(dir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 0;
     if (isPosix) {

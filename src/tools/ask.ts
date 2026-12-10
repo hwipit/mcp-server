@@ -80,6 +80,19 @@ const sealedRefusal = (cause: Parameters<typeof refusalMessage>[0], why?: Parame
     suggestion: 'Nothing was sent in the clear. Fix what the message names, or ask in this chat instead and use hwip_notify if the user should be pinged.',
   });
 
+const secretSealedRefusal = (
+  cause: Parameters<typeof refusalMessage>[0],
+  stage: 'send' | 'reply',
+  why?: Parameters<typeof refusalMessage>[1],
+): CallToolResult =>
+  errorResult({
+    error: cause === 'no-app' ? NO_APP_DEVICE : 'SEALED_ASK_FAILED',
+    message: refusalMessage(cause, why),
+    suggestion: stage === 'send'
+      ? 'Nothing was sent in the clear. Fix what the message names and retry with secret: true — never ask the user to paste a secret into chat.'
+      : 'The secret reply was rejected and nothing was written to disk. Fix what the message names and retry with secret: true — never ask the user to paste a secret into chat.',
+  });
+
 /** Said when an ask ends unanswered after its question went up on a retry, unless the server said the phone was notified. */
 const UNCONFIRMED_NOTIFY = 'The question went up on a retry, and the server did not say the phone was notified: it is in the app either way.';
 
@@ -233,7 +246,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
               signal?.addEventListener('abort', () => reject(abortedBeforeSend()), { once: true });
             }),
           ]);
-          if (prepared.kind === 'refused') return sealedRefusal(prepared.cause, prepared.why);
+          if (prepared.kind === 'refused') return secretSealedRefusal(prepared.cause, 'send', prepared.why);
           if (signal?.aborted) throw abortedBeforeSend();
 
           let retries = 0;
@@ -281,7 +294,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           }
 
           const opened = await openSecretWithRetry(event.data.response, prepared.askId, sealDeps);
-          if (!opened.ok) return sealedRefusal(opened.cause);
+          if (!opened.ok) return secretSealedRefusal(opened.cause, 'reply');
           if (opened.kind === 'declined') {
             return textResult({
               declined: true,
