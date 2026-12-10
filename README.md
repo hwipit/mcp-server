@@ -227,6 +227,13 @@ the route for a file they chose; an agent writing a report has no such consent
 to read from, and a copy in the cloud is the one every device on the account
 can open later.
 
+**Who sent it.** The sealed body names this machine (`from`, its device id)
+and lists every attached file, so a `hwip listener` on another computer can
+check the sender's key and that the attachments are the ones sealed with the
+message before it saves anything. A listener with this check drops a sealed
+file that names no machine, so update every computer's mcp-server together
+with its `@hwip/cli`.
+
 ### hwip_session_rename
 
 Set a custom display name for the **current** agent session, shown in the Hwip app's **Streams › Agents** list. Lets an agent label what it's working on — `"Prod deploy"`, `"Auth refactor"` — so parallel sessions are easy to tell apart on your phone. Renames the session this server runs in (resolved from the listener device id + tmux session name); the name persists until changed.

@@ -26,7 +26,7 @@ vi.mock('../crypto.js', () => ({
 
 import { registerFileTool } from './file.js';
 import { ApiError, MAX_FILE_BYTES, type HwipApiClient } from '../api-client.js';
-import type { McpServerConfig } from '../config.js';
+import { listenerDeviceId, type McpServerConfig } from '../config.js';
 import { getKeyPair, getPublicKey, encryptPushBodyForDevices, encryptFileForDevices, encryptFileInChunksForDevices } from '../crypto.js';
 import { FILE_CHUNK_CAPABILITY, WHOLE_OPEN_BYTES } from '../file-chunks.js';
 import { holdKeyChanges } from '../key-changes.js';
@@ -85,7 +85,7 @@ describe('registerFileTool', () => {
         const result = await runWith(client, { fileName: 'hello.txt', content: 'hello' });
 
         expect(encryptFileForDevices).toHaveBeenCalledWith('hello', RECIPIENTS);
-        expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ title: 'proj · hello.txt' }, RECIPIENTS);
+        expect(encryptPushBodyForDevices).toHaveBeenCalledWith(expect.objectContaining({ from: listenerDeviceId(), title: 'proj · hello.txt', files: expect.any(Array) }), RECIPIENTS);
         expect(client.requestUpload).toHaveBeenCalledWith({ fileName: 'hello.txt', fileType: 'application/octet-stream', fileSize: CIPHER.length });
         expect(client.uploadToS3).toHaveBeenCalledWith('https://s3/up', CIPHER, 'application/octet-stream');
         expect(client.sendPush).toHaveBeenCalledWith({
@@ -100,6 +100,16 @@ describe('registerFileTool', () => {
             files: [{ fileKey: 'fk_1', fileName: 'hello.txt', fileSize: 5, fileType: 'text/plain', iv: 'FILE_IV', deviceKeyMap: FILE_KEY_MAP }],
         });
         expect(parse(result)).toEqual({ pushId: 'push_f', fileKey: 'fk_1', fileSize: 5, encrypted: true, delivery: 'Sent via cloud' });
+    });
+
+    it('seals the sending machine and the file list into the body, whole or chunked', async () => {
+        await runWith(mkClient(), { fileName: 'hello.txt', content: 'hello' });
+
+        expect(encryptPushBodyForDevices).toHaveBeenCalledWith({
+            from: listenerDeviceId(),
+            title: 'proj · hello.txt',
+            files: [{ iv: 'FILE_IV', name: 'hello.txt', type: 'text/plain', size: 5 }],
+        }, RECIPIENTS);
     });
 
     it('threads the file into this tmux session, not a sibling Claude sessionId', async () => {
@@ -119,7 +129,7 @@ describe('registerFileTool', () => {
     it('seals an explicit title when provided', async () => {
         await runWith(mkClient(), { fileName: 'log.txt', content: 'x', title: 'Crash log' });
 
-        expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ title: 'proj · Crash log' }, RECIPIENTS);
+        expect(encryptPushBodyForDevices).toHaveBeenCalledWith(expect.objectContaining({ from: listenerDeviceId(), title: 'proj · Crash log', files: expect.any(Array) }), RECIPIENTS);
     });
 
     it('ends the result with a Note for a device whose key changed', async () => {
@@ -368,7 +378,7 @@ describe('registerFileTool — several files', () => {
             expect(encryptFileForDevices).toHaveBeenCalledTimes(3);
             expect(client.uploadToS3).toHaveBeenCalledTimes(3);
             expect(encryptPushBodyForDevices).toHaveBeenCalledTimes(1);
-            expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ title: 'proj · Lounge' }, RECIPIENTS);
+            expect(encryptPushBodyForDevices).toHaveBeenCalledWith(expect.objectContaining({ from: listenerDeviceId(), title: 'proj · Lounge', files: expect.any(Array) }), RECIPIENTS);
             expect(client.sendPush).toHaveBeenCalledTimes(1);
             const files = client.sendPush.mock.calls[0][0].files!;
             expect(files.map((f) => [f.fileKey, f.fileName, f.fileType])).toEqual([
@@ -387,7 +397,7 @@ describe('registerFileTool — several files', () => {
         try {
             await runWith(mkClient(), { filePaths: paths });
 
-            expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ title: 'proj · 2 files' }, RECIPIENTS);
+            expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ from: listenerDeviceId(), title: 'proj · 2 files', files: [expect.objectContaining({ iv: 'FILE_IV' }), expect.objectContaining({ iv: 'FILE_IV' })] }, RECIPIENTS);
         } finally {
             done();
         }
@@ -407,9 +417,9 @@ describe('registerFileTool — several files', () => {
                 ['shot-1.png', 'shot-2.png', 'shot-3.png', 'shot-4.png', 'shot-5.png'],
                 ['shot-6.png', 'shot-7.png'],
             ]);
-            expect(vi.mocked(encryptPushBodyForDevices).mock.calls.map(([body]) => body)).toEqual([
-                { title: 'proj · Shots (1/2)' },
-                { title: 'proj · Shots (2/2)' },
+            expect(vi.mocked(encryptPushBodyForDevices).mock.calls.map(([body]) => [body.title, body.files?.map((f) => f.name)])).toEqual([
+                ['proj · Shots (1/2)', ['shot-1.png', 'shot-2.png', 'shot-3.png', 'shot-4.png', 'shot-5.png']],
+                ['proj · Shots (2/2)', ['shot-6.png', 'shot-7.png']],
             ]);
             expect(parse(result)).toEqual({ pushIds: ['push_a', 'push_b'], fileCount: 7, encrypted: true, delivery: 'Sent via cloud' });
         } finally {
@@ -494,6 +504,7 @@ describe('registerFileTool — a file over what a phone opens sealed whole', () 
         expect(encryptFileInChunksForDevices).toHaveBeenCalledTimes(1);
         expect(encryptFileForDevices).not.toHaveBeenCalled();
         expect(encryptPushBodyForDevices).toHaveBeenCalledWith({
+            from: listenerDeviceId(),
             title: 'proj · scan.pdf',
             files: [{ iv: 'PREFIX7', name: 'scan.pdf', type: 'application/pdf', size: WHOLE_OPEN_BYTES, chunk: 1_048_576 }],
         }, RECIPIENTS);
@@ -552,7 +563,7 @@ describe('registerFileTool — a file over what a phone opens sealed whole', () 
         await runWith(mkClient([CHUNK_PHONE]), { filePath: small });
 
         expect(encryptFileInChunksForDevices).not.toHaveBeenCalled();
-        expect(encryptPushBodyForDevices).toHaveBeenCalledWith({ title: 'proj · notes.txt' }, RECIPIENTS);
+        expect(encryptPushBodyForDevices).toHaveBeenCalledWith(expect.objectContaining({ from: listenerDeviceId(), title: 'proj · notes.txt', files: expect.any(Array) }), RECIPIENTS);
     });
 });
 

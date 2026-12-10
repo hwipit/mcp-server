@@ -279,6 +279,20 @@ describe('decryptPushBodyForDevice label parsing', () => {
     });
 });
 
+describe('the sealing device in a sealed body', () => {
+    it('is sealed as `from` and read back, and only as a string', async () => {
+        const file = readVectors();
+        const sender = await asDevice(file.keys.sender);
+        const recipient = await asDevice(file.keys.recipient);
+        const to = [{ deviceId: 'dev_phone', publicKey: file.keys.recipient.publicKey }];
+        const sealed = await sender.encryptPushBodyForDevices({ from: 'dev_mcp_box', title: 'T' }, to);
+        const opened = await recipient.decryptPushBodyForDevice(sealed.body, sealed.deviceKeyMap.dev_phone!, sealed.senderPublicKey);
+        expect(opened.from).toBe('dev_mcp_box');
+        const bare = await sender.encryptPushBodyForDevices({ title: 'T' }, to);
+        expect((await recipient.decryptPushBodyForDevice(bare.body, bare.deviceKeyMap.dev_phone!, bare.senderPublicKey)).from).toBeUndefined();
+    });
+});
+
 describe('encryptPushBodyForDevices ask limits', () => {
     it.each([
         ['eleven actions', { id: 'q', device: 'dev_laptop', actions: Array.from({ length: 11 }, (_, i) => ({ id: `a${i}`, label: `A${i}` })) }, 'a question takes at most 10 choices'],
