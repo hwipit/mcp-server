@@ -21,6 +21,7 @@
     "build": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
+    "lint:context-budget": "node scripts/context-budget.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {

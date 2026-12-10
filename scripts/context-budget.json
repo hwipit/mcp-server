@@ -1,0 +1,73 @@
+{
+  "tokenDivisor": 4,
+  "entries": {
+    "instructions:autoName": {
+      "bytes": 434,
+      "approxTokens": 109
+    },
+    "instructions:default": {
+      "bytes": 221,
+      "approxTokens": 56
+    },
+    "tool:hwip_agent_list": {
+      "bytes": 937,
+      "approxTokens": 235
+    },
+    "tool:hwip_agent_read": {
+      "bytes": 1175,
+      "approxTokens": 294
+    },
+    "tool:hwip_agent_send": {
+      "bytes": 1174,
+      "approxTokens": 294
+    },
+    "tool:hwip_ask": {
+      "bytes": 2792,
+      "approxTokens": 698
+    },
+    "tool:hwip_broadcast": {
+      "bytes": 740,
+      "approxTokens": 185
+    },
+    "tool:hwip_channels": {
+      "bytes": 238,
+      "approxTokens": 60
+    },
+    "tool:hwip_clipboard": {
+      "bytes": 845,
+      "approxTokens": 212
+    },
+    "tool:hwip_devices": {
+      "bytes": 261,
+      "approxTokens": 66
+    },
+    "tool:hwip_dismiss": {
+      "bytes": 405,
+      "approxTokens": 102
+    },
+    "tool:hwip_dismiss_all": {
+      "bytes": 220,
+      "approxTokens": 55
+    },
+    "tool:hwip_file": {
+      "bytes": 1469,
+      "approxTokens": 368
+    },
+    "tool:hwip_list": {
+      "bytes": 600,
+      "approxTokens": 150
+    },
+    "tool:hwip_notify": {
+      "bytes": 920,
+      "approxTokens": 230
+    },
+    "tool:hwip_session_rename": {
+      "bytes": 631,
+      "approxTokens": 158
+    },
+    "tool:hwip_session_title": {
+      "bytes": 533,
+      "approxTokens": 134
+    }
+  }
+}
