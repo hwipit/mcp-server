@@ -19,6 +19,7 @@ npm ci
 npm run build        # tsc: type-check and emit dist/
 npm test             # vitest run
 npm run test:watch   # vitest in watch mode
+node scripts/context-budget.js   # check session-resident agent context budget
 ```
 
 Run `npm run build` and `npm test` before you open a pull request; CI runs both.

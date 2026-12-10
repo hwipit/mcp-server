@@ -29,3 +29,6 @@ jobs:
       - run: npm run build
 
       - run: npm test
+
+      - name: Check agent context budget
+        run: node scripts/context-budget.js

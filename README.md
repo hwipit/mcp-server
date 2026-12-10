@@ -448,6 +448,10 @@ A notify, file, question or agent message is never sent in the clear. One that c
 - **No forward secrecy.** The ECDH secret for a given sender/device pair is static, so compromising either private key opens every past push wrapped for that pair.
 - **`senderPublicKey` is unsigned**, so a swapped one makes a push undecryptable — that direction fails closed rather than leaking.
 
+## Context budget
+
+Server `instructions` (`default` and `autoName`) and every registered tool's model-facing definition (`name`, `description`, and `inputSchema` including nested property descriptions) are tracked in `scripts/context-budget.json` (UTF-8 bytes and approximate tokens at ~4 bytes/token). CI runs `node scripts/context-budget.js` against the compiled server (`dist/server.js`) and fails if any tracked entry grows or a new tool is added without updating the baseline. When a tool description or schema intentionally needs more text, run `npm run build && node scripts/context-budget.js --update` and commit `scripts/context-budget.json` in the same PR so reviewers can see the exact byte and token delta.
+
 ## License
 
 Apache-2.0
