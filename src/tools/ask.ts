@@ -12,11 +12,21 @@ import { enterRemote, exitRemote, isSessionExitId, remoteTransitionFor } from '.
 import { cryptoReady, getKeyPair, getPublicKey } from '../crypto.js';
 import { listenerDeviceId } from '../config.js';
 import { TRUST_PATH } from '../trust-pins.js';
-import { openAnswer, prepareAsk, refusalMessage, type AskSealDeps, type OpenedAnswer } from '../ask-seal.js';
+import {
+  openAnswer,
+  openSecretAnswer,
+  prepareAsk,
+  prepareSecretAsk,
+  refusalMessage,
+  type AskSealDeps,
+  type OpenedAnswer,
+  type OpenedSecretAnswer,
+} from '../ask-seal.js';
 import { liveAttach } from '../ask-context-attach.js';
 import { NO_APP_DEVICE } from '../push-audience.js';
 import { registerOverClient } from '../self-register.js';
 import { saveAnswerFiles } from '../answer-files.js';
+import { sweepExpiredSecrets, writeSecretFile } from '../secret-files.js';
 
 /**
  * Apply the mode transition this answer implies, and tell the model where it
@@ -96,12 +106,32 @@ const openWithRetry = async (
   }
 };
 
+const openSecretWithRetry = async (
+  response: Parameters<typeof openSecretAnswer>[0],
+  askId: string,
+  deps: AskSealDeps,
+): Promise<OpenedSecretAnswer> => {
+  try {
+    await deps.loadKeys();
+  } catch {
+    return { ok: false, cause: 'answer-keystore' };
+  }
+  for (let attempt = 1; ; attempt++) {
+    const opened = await openSecretAnswer(response, askId, deps);
+    if (opened.ok || opened.cause !== 'peer-unusable' || attempt >= OPEN_ATTEMPTS) return opened;
+    await new Promise((resolve) => setTimeout(resolve, OPEN_RETRY_MS));
+  }
+};
+
+const SECRET_PROMPT_MAX = 2000;
+const SECRET_PLACEHOLDER_MAX = 100;
+
 export const registerAskTool = (server: McpServer, client: HwipApiClient, config: McpServerConfig, waiter?: HookResponseWaiter) => {
   server.registerTool(
     'hwip_ask',
     {
       description:
-        'Ask the user a question on their phone: quick-reply buttons plus a text field — they tap or type. Pass `actions` (2–4 buttons) unless the answer is free-form text. Blocks until they answer or `timeout` passes. Requires HWIP_HOOK_ID. The question and the answer always go under end-to-end encryption, with this session\'s masked diff and screen; one that cannot be sealed is refused, never sent in the clear. Needs the Hwip app signed in on an iPhone or Android phone.',
+        'Ask the user on their phone: quick-reply buttons plus text — they tap or type. Pass `actions` (2–4 buttons) unless free-form. Blocks until answered or `timeout`. Requires HWIP_HOOK_ID and the phone app. Always under end-to-end encryption (refused if not sealable), with masked diff and screen. For secrets, set `secret: true`: returns a 0600 file path — never print or commit its contents.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -140,13 +170,145 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           .string()
           .optional()
           .describe('Action ID to auto-select on timeout — one of `actions`, or done/stop/exit to end the loop. Never a `danger` action: silence must not choose it'),
+        secret: z
+          .boolean()
+          .optional()
+          .describe('Ask for a secret on a masked phone card; returns `{ secretFile }` (0600, never print or commit its contents). Omit `actions` and `fallback`.'),
       },
     },
-    notingKeyChanges(async ({ title, body, actions, placeholder, inputType, timeout, fallback }, ctx): Promise<CallToolResult> => {
+    notingKeyChanges(async ({ title, body, actions, placeholder, inputType, timeout, fallback, secret }, ctx): Promise<CallToolResult> => {
       if (!config.hookId) return hookNotConfiguredError();
 
       try {
         const pushTitle = formatPushTitle(config.projectName, title);
+
+        if (secret === true) {
+          // Best-effort sweep of expired 24h secret files on each secret ask (protocol secret-ask.md).
+          sweepExpiredSecrets();
+
+          if (actions !== undefined || recoverActions(body) !== undefined) {
+            return errorResult({
+              error: 'INVALID_INPUT',
+              message: 'secret ask does not allow actions',
+              suggestion: 'Call hwip_ask with secret: true and omit actions and fallback.',
+            });
+          }
+          if (fallback !== undefined) {
+            return errorResult({
+              error: 'INVALID_INPUT',
+              message: 'secret ask does not allow fallback',
+              suggestion: 'Call hwip_ask with secret: true and omit actions and fallback.',
+            });
+          }
+          if (title.length === 0) {
+            return errorResult({
+              error: 'INVALID_INPUT',
+              message: 'title must not be empty',
+              suggestion: 'Pass a non-empty title describing which secret is needed.',
+            });
+          }
+          const prompt = body === undefined ? title : (sanitizeText(body) ?? '');
+          if (prompt.length === 0 || prompt.length > SECRET_PROMPT_MAX) {
+            return errorResult({
+              error: 'INVALID_INPUT',
+              message: `secret ask prompt must be 1 to ${SECRET_PROMPT_MAX} characters`,
+              suggestion: `Pass a non-empty body (or omit body to use title) within ${SECRET_PROMPT_MAX} characters.`,
+            });
+          }
+          if (placeholder !== undefined && placeholder.length > SECRET_PLACEHOLDER_MAX) {
+            return errorResult({
+              error: 'INVALID_INPUT',
+              message: `secret ask placeholder must be at most ${SECRET_PLACEHOLDER_MAX} characters`,
+              suggestion: `Shorten placeholder to ${SECRET_PLACEHOLDER_MAX} characters or fewer, or omit it.`,
+            });
+          }
+
+          const signal = ctx.signal;
+          const abortedBeforeSend = () => new AskError('ABORTED', 'The tool call was cancelled before the question was sent', '');
+          const sealDeps: AskSealDeps = { ...sealDepsFor(client), attach: liveAttach(client, timeout * 1000, signal) };
+          const prepared = await Promise.race([
+            prepareSecretAsk({ title: pushTitle, prompt, ...(placeholder !== undefined ? { placeholder } : {}) }, sealDeps),
+            new Promise<never>((_, reject) => {
+              if (signal?.aborted) reject(abortedBeforeSend());
+              signal?.addEventListener('abort', () => reject(abortedBeforeSend()), { once: true });
+            }),
+          ]);
+          if (prepared.kind === 'refused') return sealedRefusal(prepared.cause, prepared.why);
+          if (signal?.aborted) throw abortedBeforeSend();
+
+          let retries = 0;
+          const progressToken = ctx._meta?.progressToken;
+          const onRetry = async (tries: number): Promise<void> => {
+            retries = tries;
+            if (progressToken === undefined) return;
+            await ctx.sendNotification({
+              method: 'notifications/progress',
+              params: { progressToken, progress: tries / 100, total: timeout, message: 'Sending the question again…' },
+            });
+          };
+          // Secret asks omit actions, fallback, metadata, acceptsExit, and acceptsFiles from the wire plaintext.
+          const trigger = await client.triggerHook(config.hookId, {
+            isEncrypted: true as const,
+            ...prepared.fields,
+            ...(prepared.files ? { files: prepared.files } : {}),
+            timeout,
+            hookType: 'combo',
+            sessionId: config.sessionId,
+            agentDeviceId: config.agentDeviceId,
+            agentSessionName: config.agentSessionName,
+          }, signal, { withinMs: timeout * 1000, onRetry }).catch((err: unknown) => {
+            if (signal?.aborted) {
+              throw new AskError('ABORTED', 'The tool call was cancelled while the question was being sent — it may still have reached the phone', '');
+            }
+            throw err;
+          });
+
+          const unconfirmed = retries > 0 && trigger.data.notified !== true ? { notice: UNCONFIRMED_NOTIFY } : {};
+          const event = await pollForResponse(
+            client,
+            config.hookId,
+            trigger.data.eventId,
+            timeout,
+            ctx,
+            waiter,
+          );
+          if (!event) {
+            return textResult({
+              timedOut: true,
+              message: `No answer within ${timeout} seconds. The user may be away, or the phone app may be an older version that cannot answer secret asks — do not repeat the question right away.`,
+              ...unconfirmed,
+            });
+          }
+
+          const opened = await openSecretWithRetry(event.data.response, prepared.askId, sealDeps);
+          if (!opened.ok) return sealedRefusal(opened.cause);
+          if (opened.kind === 'declined') {
+            return textResult({
+              declined: true,
+              timedOut: false,
+              ...settleRemoteState({ timedOut: false }),
+            });
+          }
+
+          let saved: ReturnType<typeof writeSecretFile>;
+          try {
+            saved = writeSecretFile(trigger.data.eventId, opened.value);
+          } catch {
+            saved = { ok: false, code: 'EIO', message: 'could not write secret file (EIO)' };
+          }
+          if (!saved.ok) {
+            return errorResult({
+              error: 'SECRET_FILE_FAILED',
+              message: saved.message,
+              suggestion: 'The user answered on the phone, but the secret could not be saved to ~/.hwip/secrets/. Check directory permissions and disk space, then ask again if needed.',
+            });
+          }
+          return textResult({
+            secretFile: saved.path,
+            timedOut: false,
+            ...settleRemoteState({ timedOut: false }),
+          });
+        }
 
         // Defend against malformed tool calls where the actions array leaked
         // into the body (a mis-closed `body` parameter). Recover the actions

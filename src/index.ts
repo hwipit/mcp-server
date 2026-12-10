@@ -4,10 +4,12 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { legacyWsEnvNotice, loadConfig } from './config.js';
 import { cryptoStatusLine, initCrypto } from './crypto.js';
 import { createServer } from './server.js';
+import { sweepExpiredSecrets } from './secret-files.js';
 import { wsFastPathNotice } from './ws-wait.js';
 
 const main = async () => {
   const config = loadConfig();
+  sweepExpiredSecrets();
 
   // Read only to report: the variable used to outrank the config file, and
   // removing it without a word would leave the same silence behind.
