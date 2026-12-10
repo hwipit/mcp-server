@@ -418,3 +418,188 @@ describe('malformed relay-supplied slot and envelope', () => {
         }
     });
 });
+
+describe('secretAsk and secretAnswer labels (protocol secret-ask.md)', () => {
+    const UPDATE_NOTICE =
+        'Update the Hwip app to answer. This asks for a secret — do not paste it into a chat.\n'
+        + 'Hwip 앱을 업데이트해야 답할 수 있어요. 비밀값을 묻는 질문이에요 — 채팅에 붙여넣지 마세요.';
+
+    const openRaw = async (content: Record<string, unknown>) => {
+        const file = readVectors();
+        const sealed = await sealFixed(file, JSON.stringify(content), file.keys.sender, file.keys.recipient);
+        const device = await asDevice(file.keys.recipient);
+        return device.decryptPushBodyForDevice(sealed.body, sealed.entry, sealed.senderPublicKey);
+    };
+
+    const padTo4096 = (secretAnswer: Record<string, unknown>): { secretAnswer: Record<string, unknown>; pad: string } => {
+        const baseLen = Buffer.byteLength(JSON.stringify({ secretAnswer, pad: '' }), 'utf8');
+        const padLen = (4096 - (baseLen % 4096)) % 4096;
+        return { secretAnswer, pad: '0'.repeat(padLen) };
+    };
+
+    it('round-trips valid secretAsk labels including boundaries, empty placeholder, context and one attachment', async () => {
+        const file = readVectors();
+        const sender = await asDevice(file.keys.sender);
+        const recipient = await asDevice(file.keys.recipient);
+        const secretAsk = {
+            id: 'q'.repeat(128),
+            device: 'd'.repeat(64),
+            prompt: 'p'.repeat(2000),
+            placeholder: 'h'.repeat(100),
+        };
+        const contextFile = { iv: 'AAAAAAAAAAAAAAAA', name: 'context.json', type: 'application/json', size: 1024 };
+        const sealed = await sender.encryptPushBodyForDevices(
+            { title: 'Stripe API key', body: UPDATE_NOTICE, secretAsk, context: SUMMARY, files: [contextFile] },
+            [{ deviceId: 'dev_phone', publicKey: file.keys.recipient.publicKey }],
+        );
+        const opened = await recipient.decryptPushBodyForDevice(sealed.body, sealed.deviceKeyMap.dev_phone!, sealed.senderPublicKey);
+        expect(opened.title).toBe('Stripe API key');
+        expect(opened.body).toBe(UPDATE_NOTICE);
+        expect(opened.secretAsk).toEqual(secretAsk);
+        expect(opened.context).toEqual(SUMMARY);
+        expect(opened.files).toEqual([contextFile]);
+
+        // Empty placeholder (0 UTF-16 code units) is allowed by the contract.
+        const emptyPh = await openRaw({
+            title: 'Key',
+            body: UPDATE_NOTICE,
+            secretAsk: { id: 'q-1', device: 'dev_1', prompt: 'Need key', placeholder: '' },
+        });
+        expect(emptyPh.secretAsk).toEqual({ id: 'q-1', device: 'dev_1', prompt: 'Need key', placeholder: '' });
+    });
+
+    it.each([
+        ['empty id', { id: '', device: 'dev_1', prompt: 'p' }],
+        ['id over 128', { id: 'x'.repeat(129), device: 'dev_1', prompt: 'p' }],
+        ['invalid device id', { id: 'q', device: 'dev laptop', prompt: 'p' }],
+        ['device id over 64', { id: 'q', device: 'd'.repeat(65), prompt: 'p' }],
+        ['empty prompt', { id: 'q', device: 'dev_1', prompt: '' }],
+        ['prompt over 2000', { id: 'q', device: 'dev_1', prompt: 'p'.repeat(2001) }],
+        ['placeholder over 100', { id: 'q', device: 'dev_1', prompt: 'p', placeholder: 'h'.repeat(101) }],
+        ['non-string placeholder', { id: 'q', device: 'dev_1', prompt: 'p', placeholder: 42 }],
+    ])('drops malformed secretAsk (%s)', async (_name, secretAsk) => {
+        const opened = await openRaw({ title: 'T', body: UPDATE_NOTICE, secretAsk });
+        expect(opened.secretAsk).toBeUndefined();
+    });
+
+    it('drops mutually exclusive secretAsk combinations and invalid attachments', async () => {
+        const base = { id: 'q-7f3a', device: 'dev_laptop1', prompt: 'Need key' };
+        const withAsk = await openRaw({ title: 'T', body: UPDATE_NOTICE, secretAsk: base, ask: { id: 'q-7f3a', device: 'dev_laptop1' } });
+        expect(withAsk.secretAsk).toBeUndefined();
+        expect(withAsk.ask).toBeUndefined();
+
+        const withAnswer = await openRaw({ title: 'T', body: UPDATE_NOTICE, secretAsk: base, answer: { ask: 'q-7f3a' } });
+        expect(withAnswer.secretAsk).toBeUndefined();
+        expect(withAnswer.answer).toBeUndefined();
+
+        const withCmd = await openRaw({ title: 'T', body: UPDATE_NOTICE, secretAsk: base, cmd: { n: 1, session: 's', device: 'd' } });
+        expect(withCmd.secretAsk).toBeUndefined();
+        expect(withCmd.cmd).toBeUndefined();
+
+        const withTwoFiles = await openRaw({
+            title: 'T',
+            body: UPDATE_NOTICE,
+            secretAsk: base,
+            files: [
+                { iv: 'AAAA', name: 'a', type: 'application/json', size: 1 },
+                { iv: 'BBBB', name: 'b', type: 'application/json', size: 1 },
+            ],
+        });
+        expect(withTwoFiles.secretAsk).toBeUndefined();
+
+        const withBadFile = await openRaw({
+            title: 'T',
+            body: UPDATE_NOTICE,
+            secretAsk: base,
+            files: [{ iv: 'AAAA', name: 'a', type: 'application/json' }],
+        });
+        expect(withBadFile.secretAsk).toBeUndefined();
+    });
+
+    it('refuses to seal over-limit or conflicting secretAsk labels', async () => {
+        const file = readVectors();
+        const sender = await asDevice(file.keys.sender);
+        const recipients = [{ deviceId: 'dev_phone', publicKey: file.keys.recipient.publicKey }];
+
+        await expect(
+            sender.encryptPushBodyForDevices({ title: 'T', body: UPDATE_NOTICE, secretAsk: { id: 'q', device: 'dev_1', prompt: '' } }, recipients),
+        ).rejects.toMatchObject({ code: sender.SECRET_ASK_LIMITS_CODE });
+        await expect(
+            sender.encryptPushBodyForDevices({ title: 'T', body: UPDATE_NOTICE, secretAsk: { id: 'q', device: 'dev_1', prompt: 'p'.repeat(2001) } }, recipients),
+        ).rejects.toMatchObject({ code: sender.SECRET_ASK_LIMITS_CODE });
+        await expect(
+            sender.encryptPushBodyForDevices({ title: 'T', body: UPDATE_NOTICE, secretAsk: { id: 'q', device: 'dev_1', prompt: 'p', placeholder: 'h'.repeat(101) } }, recipients),
+        ).rejects.toMatchObject({ code: sender.SECRET_ASK_LIMITS_CODE });
+        await expect(
+            sender.encryptPushBodyForDevices({ title: 'T', body: UPDATE_NOTICE, secretAsk: { id: '', device: 'dev_1', prompt: 'p' } }, recipients),
+        ).rejects.toThrow('secret ask id must be 1 to 128 characters');
+        await expect(
+            sender.encryptPushBodyForDevices({ title: 'T', body: UPDATE_NOTICE, secretAsk: { id: 'q', device: 'bad id', prompt: 'p' } }, recipients),
+        ).rejects.toThrow('secret ask device id is not a device id');
+        await expect(
+            sender.encryptPushBodyForDevices(
+                { title: 'T', body: UPDATE_NOTICE, secretAsk: { id: 'q', device: 'dev_1', prompt: 'p' }, ask: { id: 'q', device: 'dev_1' } },
+                recipients,
+            ),
+        ).rejects.toThrow('secretAsk cannot be combined');
+    });
+
+    it('opens padded secretAnswer value and declined payloads, ignoring pad and preserving raw value', async () => {
+        const samples = [
+            '  leading-and-trailing \t\n',
+            'line one\nline "two"\r\n비밀값 🔑',
+            'x'.repeat(8192),
+            '\u0001'.repeat(8192),
+        ];
+        for (const value of samples) {
+            const payload = padTo4096({ ask: 'q-7f3a', value });
+            expect(Buffer.byteLength(JSON.stringify(payload), 'utf8') % 4096).toBe(0);
+            const opened = await openRaw(payload);
+            expect(opened.secretAnswer).toEqual({ ask: 'q-7f3a', value });
+            expect('pad' in opened).toBe(false);
+        }
+
+        // Exact 4096 boundary (pad = "") and 4095-char pad (next bucket) and missing pad (ignored).
+        const exactBucket = padTo4096({ ask: 'q-7f3a', value: 'x'.repeat(4043) });
+        expect(exactBucket.pad.length).toBe(0);
+        expect((await openRaw(exactBucket)).secretAnswer).toEqual({ ask: 'q-7f3a', value: 'x'.repeat(4043) });
+
+        const nextBucket = padTo4096({ ask: 'q-7f3a', value: 'x'.repeat(4044) });
+        expect(nextBucket.pad.length).toBe(4095);
+        expect((await openRaw(nextBucket)).secretAnswer).toEqual({ ask: 'q-7f3a', value: 'x'.repeat(4044) });
+
+        const noPad = await openRaw({ secretAnswer: { ask: 'q-7f3a', value: 'raw-secret' } });
+        expect(noPad.secretAnswer).toEqual({ ask: 'q-7f3a', value: 'raw-secret' });
+
+        const declined = padTo4096({ ask: 'q-7f3a', declined: true });
+        expect(declined.pad.length).toBe(4038);
+        expect((await openRaw(declined)).secretAnswer).toEqual({ ask: 'q-7f3a', declined: true });
+    });
+
+    it.each([
+        ['value and declined together', { secretAnswer: { ask: 'q-7f3a', value: 'x', declined: true }, pad: '' }],
+        ['declined false', { secretAnswer: { ask: 'q-7f3a', declined: false }, pad: '' }],
+        ['empty value', { secretAnswer: { ask: 'q-7f3a', value: '' }, pad: '' }],
+        ['value over 8192', { secretAnswer: { ask: 'q-7f3a', value: 'x'.repeat(8193) }, pad: '' }],
+        ['ask id empty', { secretAnswer: { ask: '', value: 'x' }, pad: '' }],
+        ['ask id over 128', { secretAnswer: { ask: 'x'.repeat(129), value: 'x' }, pad: '' }],
+        ['declined ask id over 128', { secretAnswer: { ask: 'x'.repeat(129), declined: true }, pad: '' }],
+        ['extra property in secretAnswer', { secretAnswer: { ask: 'q-7f3a', value: 'x', extra: 1 }, pad: '' }],
+        ['value with body', { body: 'x', secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with title', { title: 't', secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with files', { files: [{ iv: 'A', name: 'n', type: 't', size: 1 }], secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with answer', { answer: { ask: 'q-7f3a' }, secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with ask', { ask: { id: 'q-7f3a', device: 'dev_1' }, secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with secretAsk', { secretAsk: { id: 'q-7f3a', device: 'dev_1', prompt: 'p' }, secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+        ['value with cmd', { cmd: { n: 1, session: 's', device: 'd' }, secretAnswer: { ask: 'q-7f3a', value: 'x' }, pad: '' }],
+    ])('rejects invalid secretAnswer shape: %s', async (_name, payload) => {
+        const opened = await openRaw(payload);
+        expect(opened.secretAnswer).toBeUndefined();
+        expect(opened.answer).toBeUndefined();
+        expect(opened.ask).toBeUndefined();
+        expect(opened.cmd).toBeUndefined();
+        expect(opened.body).toBeUndefined();
+        expect(opened.title).toBeUndefined();
+        expect(opened.files).toBeUndefined();
+    });
+});

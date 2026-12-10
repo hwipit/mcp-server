@@ -260,7 +260,7 @@ export const requestSignal = (timeoutMs: number, outer?: AbortSignal): { signal:
 };
 
 /** An event id as it goes into the path its answer is read from: the server's (`hevt_` + ULID). The cli holds a saved one to the same shape (`ask-pending.ts`). */
-const EVENT_ID_SHAPE = /^[A-Za-z0-9_-]{1,128}$/;
+export const EVENT_ID_SHAPE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** What a request id may be before it goes into a path: hook, event, push and device ids are all
  *  server-shaped (`hevt_` + ULID, `push_…`, `hook_…`, `dev_…`), so anything else — `..`, a `/`,

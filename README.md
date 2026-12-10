@@ -305,6 +305,7 @@ placeholder: "Or type a custom response..."  (optional)
 inputType:   "text" | "multiline"  (default: text)
 timeout:     300    (seconds, default: 300, max: 600)
 fallback:    "skip" (auto-select on timeout, optional — an action id that is not `danger`, or done/stop/exit)
+secret:      true   (optional — masked secret card; omit `actions` and `fallback`)
 ```
 
 `fallback` is either one of the action ids or a Done-like exit id (`done` / `stop` / `exit`, any case). The exit ids need not be buttons and work on a text-only ask too — that is how an unanswered REMOTE ask ends the loop quietly. Anything else (a typo such as `don`) is refused with `INVALID_FALLBACK` before anything is sent, since it would come back as an answer the user never saw. So is a `danger` action, whatever its id and however the id is cased: a fallback is the one answer nobody gave, and silence does not get to pick the choice marked as the dangerous one.
@@ -315,7 +316,12 @@ fallback:    "skip" (auto-select on timeout, optional — an action id that is n
 
 **A sealed `hwip_ask` question carries its session's context.** The tool runs `hwip ask-context show` (the `hwip` CLI, in this server's directory and with its environment, so its tmux pane): what the session changed (`git diff` against HEAD with new files, never a `.gitignore`d one) and the last 60 lines of its terminal, masked for secret-looking text first — best effort, a secret in a form the masking does not know stays. A summary (files, lines, at most 20 paths) rides inside the sealed body and the masked text itself (64 KiB at most) is one attachment sealed for the same devices, which the phone fetches when the summary is opened. The server sees that attachment the same way on every sealed question — named `file`, `application/octet-stream`, 64 KiB — also when there is nothing to carry, `hwip ask-context off` is set for the project, or no `hwip` CLI that knows `ask-context show` is installed, where it goes with nothing in it. It is kept as long as any attachment (30 days). The context never holds a question back: if it cannot be stored the question goes without it (which the server can tell) and stderr says why; a summary, then the attachment, that would take the envelope over the server's 48 KiB limit is left out; with a `timeout` under 20 seconds nothing is gathered, and at the minimum of 10 nothing is attached.
 
-Returns: `{ actionId: "fix", timedOut: false }` or `{ value: "custom text", timedOut: false }`
+**Asking for secrets (`secret: true`).** Pass `secret: true` (and omit `actions` and `fallback`, which are refused with `INVALID_INPUT`) to ask for an API key, token, or password on a masked phone card instead of having the user paste it into chat. `body` (1–2000 characters; defaults to `title` when omitted) is sealed inside `secretAsk.prompt`; the wire trigger omits `actions`, `fallback`, `metadata`, `acceptsExit`, and `acceptsFiles`. Older phone apps that do not support secret asks show an update notice with no input field and time out safely.
+- **Value reply:** the secret is never returned in tool output, logs, or errors. It is written once to `~/.hwip/secrets/<eventId>` (directory `0700`, file `0600`, `wx`, exact raw UTF-8 bytes with no trailing newline) and the tool returns `{ secretFile: "<abs path>", timedOut: false }`. Read the file directly from your script or tool — **never print or commit its contents**. Files older than 24 hours are swept automatically when the MCP server starts and on the next secret ask. If the file cannot be written safely (e.g. existing file or symlink), the tool returns `SECRET_FILE_FAILED` without exposing the value.
+- **Declined:** `{ declined: true, timedOut: false }`.
+- **Timeout:** `{ timedOut: true, message }` noting that the user may be away or the phone app may be an older version.
+
+Returns: `{ actionId: "fix", timedOut: false }`, `{ value: "custom text", timedOut: false }`, or for `secret: true`: `{ secretFile: "/Users/me/.hwip/secrets/<eventId>", timedOut: false }` / `{ declined: true, timedOut: false }`
 
 A typed answer with files: `{ value: "see this\n/Users/me/.hwip/attachments/<eventId>/shot.png", files: ["…/shot.png"], timedOut: false }` — the paths follow the text in `value`, and `missingFiles: ["<name>: <why>"]` lists any that could not be downloaded or opened.
 
@@ -360,7 +366,8 @@ Lists channels the user owns or subscribes to. Use to find `channelId` for `hwip
 |-----------|------|---------|
 | Long task finished | `hwip_notify` | Build complete, test results, deploy done |
 | Need a decision (buttons + optional free text) | `hwip_ask` | "Tests green. Deploy?" with a custom-instruction escape hatch |
-| Free-form input only | `hwip_ask` without `actions` | Commit message, env var value, description |
+| Free-form input only | `hwip_ask` without `actions` | Commit message, description |
+| Secret value (API key, token, password) | `hwip_ask` with `secret: true` | Returns a `0600` `secretFile` path instead of putting the value in chat |
 | Share code/logs | `hwip_file` | Error logs, test reports, generated config |
 | Share snippet | `hwip_clipboard` | URL, shell command |
 | Label this session | `hwip_session_rename` | Name the run "Prod deploy" so parallel sessions stay distinguishable on the phone |

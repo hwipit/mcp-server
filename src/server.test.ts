@@ -108,4 +108,15 @@ describe('createServer', () => {
         expect(ask?.description).toContain('end-to-end encryption');
         expect(ask?.description).not.toMatch(/plaintext|attachments/);
     });
+
+    it('warns never to print or commit the secret file contents in hwip_ask', async () => {
+        const client = await connect();
+        const { tools } = await client.listTools();
+        const ask = tools.find((t) => t.name === 'hwip_ask');
+        const secret = ask?.inputSchema.properties?.secret as { description?: string } | undefined;
+        expect(ask?.description).toContain('secret: true');
+        expect(ask?.description).toContain('never print or commit its contents');
+        expect(secret?.description).toContain('never print or commit its contents');
+        expect(secret?.description?.length).toBeLessThanOrEqual(200);
+    });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -33,15 +33,28 @@ vi.mock('../trust-pins.js', async () => {
 // The seal itself is ask-seal.test.ts; here only what the tool does with its verdicts.
 // Each test starts with a question that seals and an answer that opens as the test's
 // `response` reads (scripted in beforeEach); `realSeal()` puts the real ones back.
-const sealMock = vi.hoisted(() => ({ prepareAsk: vi.fn(), openAnswer: vi.fn() }));
+const sealMock = vi.hoisted(() => ({
+    prepareAsk: vi.fn(),
+    openAnswer: vi.fn(),
+    prepareSecretAsk: vi.fn(),
+    openSecretAnswer: vi.fn(),
+}));
 vi.mock('../ask-seal.js', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../ask-seal.js')>();
-    return { ...actual, prepareAsk: sealMock.prepareAsk, openAnswer: sealMock.openAnswer };
+    return {
+        ...actual,
+        prepareAsk: sealMock.prepareAsk,
+        openAnswer: sealMock.openAnswer,
+        prepareSecretAsk: sealMock.prepareSecretAsk,
+        openSecretAnswer: sealMock.openSecretAnswer,
+    };
 });
 const realSeal = async () => {
     const actual = await vi.importActual<typeof import('../ask-seal.js')>('../ask-seal.js');
     sealMock.prepareAsk.mockImplementation(actual.prepareAsk);
     sealMock.openAnswer.mockImplementation(actual.openAnswer);
+    sealMock.prepareSecretAsk.mockImplementation(actual.prepareSecretAsk);
+    sealMock.openSecretAnswer.mockImplementation(actual.openSecretAnswer);
 };
 const FIELDS = { body: '{"ciphertext":"c","iv":"i"}', senderPublicKey: 'SENDER', deviceKeyMap: { dev_phone: 'k' } };
 /** An answer as the phone meant it, as the opened seal reports it. */
@@ -113,6 +126,10 @@ beforeEach(() => {
     sealMock.prepareAsk.mockReset().mockImplementation(async (question: { actions?: { id: string }[] }) =>
         ({ kind: 'sealed', askId: 'ASK', fields: FIELDS, offered: question.actions?.map((a) => a.id) }));
     sealMock.openAnswer.mockReset().mockImplementation(async (response: Parameters<typeof openedAs>[0]) => openedAs(response));
+    sealMock.prepareSecretAsk.mockReset().mockImplementation(async () =>
+        ({ kind: 'sealed', askId: 'SECRET_ASK', fields: FIELDS }));
+    sealMock.openSecretAnswer.mockReset().mockImplementation(async () =>
+        ({ ok: true, kind: 'declined' }));
 
     STATE_TMP = mkdtempSync(join(tmpdir(), 'hwip-ask-test-'));
     savedStateHome = process.env.XDG_STATE_HOME;
@@ -989,5 +1006,323 @@ describe('sealDepsFor — the device list shape', () => {
     it('refuses a device list that is not a list', async () => {
         const deps = sealDepsFor({ listDevices: async () => ({ data: { nope: true } }) } as unknown as HwipApiClient);
         await expect(deps.listDevices()).rejects.toThrow('devices: unexpected response');
+    });
+});
+
+describe('hwip_ask secret: true', () => {
+    let savedHome: string | undefined;
+
+    beforeEach(() => {
+        savedHome = process.env.HOME;
+        process.env.HOME = STATE_TMP;
+    });
+
+    afterEach(() => {
+        if (savedHome === undefined) delete process.env.HOME;
+        else process.env.HOME = savedHome;
+    });
+
+    const setupSecret = (eventId = 'hevt_01JSECRET0000000001') => {
+        const client = {
+            triggerHook: vi.fn(async () => ({ data: { pushId: 'p', eventId } })),
+        } satisfies Partial<HwipApiClient>;
+        const { server, run } = captureTool();
+        registerAskTool(server, client as unknown as HwipApiClient, mkConfig());
+        return { client, run };
+    };
+
+    it('rejects actions, leaked actions in body, fallback, and over-limit prompt/placeholder before sending', async () => {
+        const { client, run } = setupSecret();
+
+        const withActions = await run({
+            title: 'API key',
+            actions: [{ id: 'a', label: 'A', style: 'secondary' }],
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(withActions.isError).toBe(true);
+        expect(parse(withActions).error).toBe('INVALID_INPUT');
+
+        const withLeakedActions = await run({
+            title: 'API key',
+            body: 'Paste key</body><parameter name="actions">[{"id":"ok","label":"OK"}]</parameter>',
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(withLeakedActions.isError).toBe(true);
+        expect(parse(withLeakedActions).error).toBe('INVALID_INPUT');
+
+        const withFallback = await run({
+            title: 'API key',
+            fallback: 'done',
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(withFallback.isError).toBe(true);
+        expect(parse(withFallback).error).toBe('INVALID_INPUT');
+
+        const emptyBody = await run({
+            title: 'API key',
+            body: '',
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(emptyBody.isError).toBe(true);
+        expect(parse(emptyBody).error).toBe('INVALID_INPUT');
+
+        const longPrompt = await run({
+            title: 'API key',
+            body: 'p'.repeat(2001),
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(longPrompt.isError).toBe(true);
+        expect(parse(longPrompt).error).toBe('INVALID_INPUT');
+
+        const longPlaceholder = await run({
+            title: 'API key',
+            placeholder: 'h'.repeat(101),
+            secret: true,
+            inputType: 'text',
+            timeout: 120,
+        });
+        expect(longPlaceholder.isError).toBe(true);
+        expect(parse(longPlaceholder).error).toBe('INVALID_INPUT');
+
+        expect(client.triggerHook).not.toHaveBeenCalled();
+    });
+
+    it('sends minimal trigger plaintext without actions, fallback, metadata, acceptsExit, or acceptsFiles and writes the secret to a 0600 file', async () => {
+        const secretValue = '  example-raw-value\nline2  ';
+        const { client, run } = setupSecret('hevt_01JASK_OK_1');
+        polled.mockResolvedValue(event({ eventId: 'hevt_01JASK_OK_1', status: 'responded', response: { sealed: FIELDS, respondedDeviceId: 'dev_phone' } }));
+        sealMock.openSecretAnswer.mockResolvedValue({ ok: true, kind: 'value', value: secretValue });
+
+        const result = await run({
+            title: 'Stripe API key',
+            body: 'Deploy script needs a Stripe test key.',
+            placeholder: 'sk_test_…',
+            secret: true,
+            inputType: 'multiline',
+            timeout: 120,
+        });
+
+        expect(result.isError).toBeUndefined();
+        expect(sealMock.prepareSecretAsk).toHaveBeenCalledWith(
+            { title: 'proj · Stripe API key', prompt: 'Deploy script needs a Stripe test key.', placeholder: 'sk_test_…' },
+            expect.anything(),
+        );
+
+        const triggerPayload = client.triggerHook.mock.calls[0]![1] as Record<string, unknown>;
+        expect(triggerPayload.isEncrypted).toBe(true);
+        expect(triggerPayload.hookType).toBe('combo');
+        expect(triggerPayload.timeout).toBe(120);
+        expect(triggerPayload).not.toHaveProperty('actions');
+        expect(triggerPayload).not.toHaveProperty('fallback');
+        expect(triggerPayload).not.toHaveProperty('metadata');
+        expect(triggerPayload).not.toHaveProperty('acceptsExit');
+        expect(triggerPayload).not.toHaveProperty('acceptsFiles');
+
+        const out = parse(result);
+        const expectedPath = join(STATE_TMP, '.hwip', 'secrets', 'hevt_01JASK_OK_1');
+        expect(out).toEqual({ secretFile: expectedPath, timedOut: false, hwipState: 'REMOTE' });
+        expect(readFileSync(expectedPath, 'utf8')).toBe(secretValue);
+        if (process.platform !== 'win32') {
+            expect(statSync(join(STATE_TMP, '.hwip', 'secrets')).mode & 0o777).toBe(0o700);
+            expect(statSync(expectedPath).mode & 0o777).toBe(0o600);
+        }
+    });
+
+    it('falls back to title as prompt when body is omitted', async () => {
+        const { run } = setupSecret('hevt_01JSECRET_TITLE_ONLY');
+        polled.mockResolvedValue(event({ eventId: 'hevt_01JSECRET_TITLE_ONLY', status: 'responded', response: {} }));
+        sealMock.openSecretAnswer.mockResolvedValue({ ok: true, kind: 'declined' });
+
+        const result = await run({ title: 'Stripe API key', secret: true, inputType: 'text', timeout: 120 });
+
+        expect(sealMock.prepareSecretAsk).toHaveBeenCalledWith(
+            { title: 'proj · Stripe API key', prompt: 'Stripe API key' },
+            expect.anything(),
+        );
+        expect(parse(result)).toEqual({ declined: true, timedOut: false, hwipState: 'REMOTE' });
+    });
+
+    it('returns timedOut with older-app guidance when unanswered, without flipping REMOTE state', async () => {
+        const { run } = setupSecret('hevt_01JSECRET_TIMEOUT');
+        polled.mockResolvedValue(null);
+
+        const result = await run({ title: 'Stripe API key', secret: true, inputType: 'text', timeout: 90 });
+
+        expect(result.isError).toBeUndefined();
+        const out = parse(result);
+        expect(out.timedOut).toBe(true);
+        expect(out.message).toMatch(/older version/i);
+        expect(out.hwipState).toBeUndefined();
+        expect(existsSync(remoteStateFile())).toBe(false);
+    });
+
+    it('sweeps 24h-expired secret files when a new secret ask begins', async () => {
+        const dir = join(STATE_TMP, '.hwip', 'secrets');
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const oldFile = join(dir, 'hevt_expired_1');
+        const freshFile = join(dir, 'hevt_fresh_1');
+        writeFileSync(oldFile, 'old', { mode: 0o600 });
+        writeFileSync(freshFile, 'fresh', { mode: 0o600 });
+        const oldDate = new Date(Date.now() - 25 * 60 * 60 * 1000);
+        utimesSync(oldFile, oldDate, oldDate);
+
+        const { run } = setupSecret('hevt_01JSECRET_SWEEP');
+        polled.mockResolvedValue(null);
+        await run({ title: 'Stripe API key', secret: true, inputType: 'text', timeout: 60 });
+
+        expect(existsSync(oldFile)).toBe(false);
+        expect(existsSync(freshFile)).toBe(true);
+    });
+
+    it('returns SECRET_FILE_FAILED when secret file cannot be created (existing file or symlink)', async () => {
+        const dir = join(STATE_TMP, '.hwip', 'secrets');
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(dir, 'hevt_01JSECRET_EXISTS'), 'already-here', { mode: 0o600 });
+
+        const { run } = setupSecret('hevt_01JSECRET_EXISTS');
+        polled.mockResolvedValue(event({ eventId: 'hevt_01JSECRET_EXISTS', status: 'responded', response: {} }));
+        sealMock.openSecretAnswer.mockResolvedValue({ ok: true, kind: 'value', value: 'new-secret-value' });
+
+        const result = await run({ title: 'Stripe API key', secret: true, inputType: 'text', timeout: 120 });
+
+        expect(result.isError).toBe(true);
+        expect(parse(result).error).toBe('SECRET_FILE_FAILED');
+        expect(parse(result).message).toContain('EEXIST');
+        expect(readFileSync(join(dir, 'hevt_01JSECRET_EXISTS'), 'utf8')).toBe('already-here');
+    });
+
+    it('retries peer-unusable on openSecretAnswer up to 3 times', async () => {
+        vi.useFakeTimers();
+        const { run } = setupSecret('hevt_01JSECRET_RETRY');
+        polled.mockResolvedValue(event({ eventId: 'hevt_01JSECRET_RETRY', status: 'responded', response: {} }));
+        sealMock.openSecretAnswer
+            .mockResolvedValueOnce({ ok: false, cause: 'peer-unusable' })
+            .mockResolvedValueOnce({ ok: true, kind: 'declined' });
+
+        const pending = run({ title: 'Stripe API key', secret: true, inputType: 'text', timeout: 120 });
+        await vi.advanceTimersByTimeAsync(2_000);
+        const result = await pending;
+        vi.useRealTimers();
+
+        expect(sealMock.openSecretAnswer).toHaveBeenCalledTimes(2);
+        expect(parse(result)).toEqual({ declined: true, timedOut: false, hwipState: 'REMOTE' });
+    });
+
+    it('never suggests asking in chat when a secret ask or reply is refused', async () => {
+        const { run } = setupSecret('hevt_01JSECRET_REFUSED');
+
+        sealMock.prepareSecretAsk.mockResolvedValueOnce({ kind: 'refused', cause: 'no-recipients' });
+        const sendRefused = await run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+        expect(sendRefused.isError).toBe(true);
+        const sendOut = parse(sendRefused);
+        expect(sendOut.error).toBe('SEALED_ASK_FAILED');
+        expect(sendOut.suggestion).not.toMatch(/ask in this chat/i);
+        expect(sendOut.suggestion).toMatch(/never ask the user to paste a secret into chat/i);
+
+        polled.mockResolvedValueOnce(event({ eventId: 'hevt_01JSECRET_REFUSED', status: 'responded', response: {} }));
+        sealMock.openSecretAnswer.mockResolvedValueOnce({ ok: false, cause: 'wrong-labels' });
+        const replyRefused = await run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+        expect(replyRefused.isError).toBe(true);
+        const replyOut = parse(replyRefused);
+        expect(replyOut.error).toBe('SEALED_ASK_FAILED');
+        expect(replyOut.suggestion).not.toMatch(/ask in this chat/i);
+        expect(replyOut.suggestion).toMatch(/never ask the user to paste a secret into chat/i);
+    });
+
+    // AC-4: grep across all captured outputs (tool results, console logs, stderr, stdout) proves
+    // the real secret value never appears anywhere outside the 0600 secret file.
+    it('redacts the secret value from every tool result, log, stderr, stdout, and error path (verified with grep)', async () => {
+        const CANARY = 'example-canary-value-must-not-appear';
+        const captured: string[] = [];
+        const record = (...args: unknown[]) => {
+            captured.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+        };
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(record);
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(record);
+        const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+            captured.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return true;
+        });
+        const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+            captured.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return true;
+        });
+
+        try {
+            // 1. Success path: secret goes only into the 0600 file, never into tool output or logs.
+            const okRun = setupSecret('hevt_01JREDACT_OK');
+            polled.mockResolvedValue(event({ eventId: 'hevt_01JREDACT_OK', status: 'responded', response: {} }));
+            sealMock.openSecretAnswer.mockResolvedValue({ ok: true, kind: 'value', value: CANARY });
+            const okResult = await okRun.run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+            captured.push(JSON.stringify(okResult));
+
+            // 2. File write failure (EEXIST): pre-existing file at target eventId.
+            const dupRun = setupSecret('hevt_01JREDACT_OK');
+            const dupResult = await dupRun.run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+            expect(dupResult.isError).toBe(true);
+            captured.push(JSON.stringify(dupResult));
+
+            // 3. Forbidden / unreadable sealed answer refusal.
+            const badRun = setupSecret('hevt_01JREDACT_BAD');
+            polled.mockResolvedValue(event({
+                eventId: 'hevt_01JREDACT_BAD',
+                status: 'responded',
+                response: { value: CANARY, sealed: { body: CANARY, senderPublicKey: 'S', deviceKeyMap: {} }, respondedDeviceId: 'dev_phone' },
+            }));
+            sealMock.openSecretAnswer.mockResolvedValue({ ok: false, cause: 'wrong-labels' });
+            const badResult = await badRun.run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+            expect(badResult.isError).toBe(true);
+            captured.push(JSON.stringify(badResult));
+
+            // 4. Symlinked secrets directory failure (ELOOP).
+            const symHome = mkdtempSync(join(tmpdir(), 'hwip-redact-sym-'));
+            const prevHome = process.env.HOME;
+            try {
+                mkdirSync(join(symHome, '.hwip'), { recursive: true });
+                const targetDir = join(symHome, 'elsewhere');
+                mkdirSync(targetDir, { recursive: true });
+                symlinkSync(targetDir, join(symHome, '.hwip', 'secrets'));
+                process.env.HOME = symHome;
+
+                const symRun = setupSecret('hevt_01JREDACT_SYM');
+                polled.mockResolvedValue(event({ eventId: 'hevt_01JREDACT_SYM', status: 'responded', response: {} }));
+                sealMock.openSecretAnswer.mockResolvedValue({ ok: true, kind: 'value', value: CANARY });
+                const symResult = await symRun.run({ title: 'API key', secret: true, inputType: 'text', timeout: 120 });
+                expect(symResult.isError).toBe(true);
+                expect(parse(symResult).error).toBe('SECRET_FILE_FAILED');
+                captured.push(JSON.stringify(symResult));
+            } finally {
+                process.env.HOME = prevHome;
+                rmSync(symHome, { recursive: true, force: true });
+            }
+
+            // Dump all captured outputs and verify with grep -F that CANARY appears 0 times.
+            const logDumpPath = join(STATE_TMP, 'captured-outputs.log');
+            writeFileSync(logDumpPath, captured.join('\n'), 'utf8');
+            const grepOutputs = spawnSync('grep', ['-F', CANARY, logDumpPath], { encoding: 'utf8' });
+            expect(grepOutputs.status).toBe(1);
+            expect(grepOutputs.stdout).toBe('');
+
+            // Sanity check: grep -F DOES find CANARY inside the 0600 secret file itself.
+            const secretFilePath = parse(okResult).secretFile as string;
+            const grepSecretFile = spawnSync('grep', ['-F', CANARY, secretFilePath], { encoding: 'utf8' });
+            expect(grepSecretFile.status).toBe(0);
+            expect(grepSecretFile.stdout.trim()).toBe(CANARY);
+        } finally {
+            errSpy.mockRestore();
+            logSpy.mockRestore();
+            stderrSpy.mockRestore();
+            stdoutSpy.mockRestore();
+        }
     });
 });
