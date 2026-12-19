@@ -496,12 +496,16 @@ export const listenerDeviceId = (): string => {
  *  would be some unrelated ancestor, not the pane running the agent. */
 const PANE_ANCESTRY_HOPS = 8;
 
-/** `ps` for one pid's parent, or null at the top of the tree (or on error). */
-const parentPid = (pid: number, run: CommandRunner): number | null => {
-    const out = run('ps', ['-o', 'ppid=', '-p', String(pid)]);
-    const parsed = Number(out?.trim());
-    return Number.isInteger(parsed) && parsed > 1 ? parsed : null;
+/** One `ps` for a pid's parent and command line. `ppid` is null at the top of
+ *  the tree (or on error); `command` is empty when `ps` printed none. */
+const processInfo = (pid: number, run: CommandRunner): { ppid: number | null; command: string } => {
+    const [ppidText = '', ...command] = (run('ps', ['-o', 'ppid=', '-o', 'command=', '-p', String(pid)]) ?? '').trim().split(/\s+/);
+    const parsed = Number(ppidText);
+    return { ppid: ppidText && Number.isInteger(parsed) && parsed > 1 ? parsed : null, command: command.join(' ') };
 };
+
+/** The Codex app-server: `…/bin/codex app-server --listen …`, not its `app-server-daemon` directory. */
+const CODEX_APP_SERVER = /(^|\/)codex app-server(\s|$)/;
 
 /** Shells out; returns null instead of throwing so every caller reads as one
  *  expression. */
@@ -529,6 +533,11 @@ const liveRunner: CommandRunner = (cmd, args) => {
  *
  * The pane's own pid IS in the tree, so ask tmux which pids own panes and walk
  * up from here until one matches.
+ *
+ * Codex 0.179 broke the walk: the TUI in the pane hands its threads to a shared
+ * `codex app-server` daemon (parent: launchd), and that daemon spawns the MCP
+ * servers, so no pane is an ancestor any more (measured 2026-12-19). A walk that
+ * passes through that daemon falls back to `codexPaneByCwd`.
  */
 const tmuxSessionByPaneAncestry = (run: CommandRunner): string | undefined => {
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_pid} #S']);
@@ -541,12 +550,32 @@ const tmuxSessionByPaneAncestry = (run: CommandRunner): string | undefined => {
     }
 
     let pid: number | null = process.pid;
+    let underCodexAppServer = false;
     for (let hop = 0; hop < PANE_ANCESTRY_HOPS && pid !== null; hop += 1) {
         const name = sessionByPanePid.get(pid);
         if (name) return name;
-        pid = parentPid(pid, run);
+        const { ppid, command } = processInfo(pid, run);
+        if (CODEX_APP_SERVER.test(command)) underCodexAppServer = true;
+        pid = ppid;
     }
-    return undefined;
+    return underCodexAppServer ? codexPaneByCwd(run) : undefined;
+};
+
+/**
+ * The one tmux session whose pane runs Codex in this server's working directory.
+ * The app-server starts each thread's MCP servers in that thread's directory, and
+ * the TUI that opened the thread sits in a pane there. Two Codex sessions in one
+ * directory cannot be told apart, so that case stays feed-only rather than guess.
+ */
+const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): string | undefined => {
+    const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_current_command}\t#{pane_current_path}\t#S']);
+    if (!panes) return undefined;
+    const names = new Set<string>();
+    for (const line of panes.split('\n')) {
+        const [command, path, name] = line.split('\t');
+        if (command && /^codex/i.test(command) && path === cwd && name) names.add(name);
+    }
+    return names.size === 1 ? [...names][0] : undefined;
 };
 
 /** The tmux session name the agent runs in (`hwip-<project>`) — stable half of
