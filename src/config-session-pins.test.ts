@@ -163,3 +163,49 @@ describe('the pane search up the process tree', () => {
         expect(detectTmuxSessionName(runner({ [process.pid]: 'my project' }, {}))).toBe('my project');
     });
 });
+
+describe('a Codex MCP server started by the app-server daemon', () => {
+    beforeEach(() => vi.stubEnv('TMUX', ''));
+    afterEach(() => vi.unstubAllEnvs());
+    const appServer = 800_001;
+    const cwd = process.cwd();
+    /** This process's parent is `parentCommand`; no pane is an ancestor. */
+    const daemonRunner = (paneRows: string[], parentCommand = '/x/releases/0.179.0/bin/codex app-server --listen unix://'): CommandRunner =>
+        (cmd, args) => {
+            if (cmd === 'tmux' && args.includes('#{pane_pid} #S')) return '7776 hwip-elsewhere\n';
+            if (cmd === 'tmux') return paneRows.join('\n');
+            if (cmd === 'ps') {
+                const pid = Number(args[args.length - 1]);
+                if (pid === process.pid) return `${appServer} node /bin/hwip mcp\n`;
+                if (pid === appServer) return `    1 ${parentCommand}\n`;
+            }
+            return null;
+        };
+    const row = (command: string, path: string, name: string) => [command, path, name].join('\t');
+
+    it('takes the Codex pane in its working directory', () => {
+        const panes = [row('claude', cwd, 'hwip-claude'), row('codex', cwd, 'hwip-codex'), row('codex', '/elsewhere', 'hwip-other')];
+        expect(detectTmuxSessionName(daemonRunner(panes))).toBe('hwip-codex');
+    });
+
+    it('counts two panes of one session once', () => {
+        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-codex'), row('codex', cwd, 'hwip-codex')]))).toBe('hwip-codex');
+    });
+
+    it('does not guess between two Codex sessions in one directory', () => {
+        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-a'), row('codex', cwd, 'hwip-b')]))).toBeUndefined();
+    });
+
+    it('finds nothing when no Codex pane is in its directory', () => {
+        expect(detectTmuxSessionName(daemonRunner([row('claude', cwd, 'hwip-claude'), row('codex', '/elsewhere', 'hwip-other')]))).toBeUndefined();
+    });
+
+    it('does not match by directory outside the Codex app-server', () => {
+        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-codex')], '/bin/zsh -l'))).toBeUndefined();
+    });
+
+    it('does not take the app-server-daemon directory for the app-server', () => {
+        const other = '/Users/x/.codex/packages/app-server-daemon/releases/0.179.0/bin/helper --listen';
+        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-codex')], other))).toBeUndefined();
+    });
+});
