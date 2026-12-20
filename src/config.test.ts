@@ -11,7 +11,7 @@ import { join } from 'node:path';
 // the JS object from the native getenv() Node uses for os.homedir).
 
 const HWIP_ENV_KEYS = [
-    'HOME', 'HWIP_API_KEY', 'HWIP_HOOK_ID', 'HWIP_BASE_URL', 'HWIP_WS_URL',
+    'HOME', 'CODEX_THREAD_ID', 'HWIP_API_KEY', 'HWIP_HOOK_ID', 'HWIP_BASE_URL', 'HWIP_WS_URL',
     'HWIP_DEVICE_ID', 'HWIP_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'HWIP_DISABLE_SESSION_CACHE',
     'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'CLAUDE_PROJECT_DIR',
     'CURSOR_PROJECT_DIR', 'WINDSURF_PROJECT_DIR',
@@ -310,7 +310,7 @@ describe('writeSessionCache (via loadConfig)', () => {
         process.env.HWIP_API_KEY = 'ak';
         process.env.CLAUDE_PROJECT_DIR = '/some/test/project';
         const { loadConfig } = await import('./config.js');
-        loadConfig();
+        loadConfig(() => null);
         const files = sessionFiles();
         expect(files.length).toBe(1);
     });
@@ -319,7 +319,7 @@ describe('writeSessionCache (via loadConfig)', () => {
         process.env.HWIP_API_KEY = 'ak';
         process.env.CURSOR_PROJECT_DIR = '/work/cursor-only';
         const { loadConfig } = await import('./config.js');
-        loadConfig();
+        loadConfig(() => null);
         expect(sessionFiles().length).toBe(1);
     });
 
@@ -329,7 +329,7 @@ describe('writeSessionCache (via loadConfig)', () => {
         process.env.XDG_CACHE_HOME = xdg;
         process.env.CLAUDE_PROJECT_DIR = '/another/project';
         const { loadConfig } = await import('./config.js');
-        loadConfig();
+        loadConfig(() => null);
         // Default ~/.cache should not have been used
         expect(existsSync(join(TMP, '.cache', 'hwip'))).toBe(false);
         expect(existsSync(join(xdg, 'hwip'))).toBe(true);
@@ -340,7 +340,7 @@ describe('writeSessionCache (via loadConfig)', () => {
         process.env.HWIP_DISABLE_SESSION_CACHE = '1';
         process.env.CLAUDE_PROJECT_DIR = '/opted/out';
         const { loadConfig } = await import('./config.js');
-        loadConfig();
+        loadConfig(() => null);
         expect(sessionFiles().length).toBe(0);
     });
 
@@ -352,7 +352,7 @@ describe('writeSessionCache (via loadConfig)', () => {
             // Re-import within the loop for env-capture freshness
             vi.resetModules();
             const { loadConfig } = await import('./config.js');
-            loadConfig();
+            loadConfig(() => null);
             expect(sessionFiles().length).toBe(0);
             delete process.env.HWIP_DISABLE_SESSION_CACHE;
         }
@@ -371,7 +371,7 @@ describe('detectClaudeSessionId (via loadConfig)', () => {
         writeFileSync(join(sessionsDir, `${uuid}.jsonl`), '{}');
 
         const { loadConfig } = await import('./config.js');
-        expect(loadConfig().sessionId).toBe(uuid);
+        expect(loadConfig(() => null).sessionId).toBe(uuid);
     });
 
     it('detects the session UUID from a ~/.claude/projects/<hash>/<uuid>.jsonl file', async () => {
@@ -387,7 +387,7 @@ describe('detectClaudeSessionId (via loadConfig)', () => {
         writeFileSync(join(sessionsDir, `${uuid}.jsonl`), '{}');
 
         const { loadConfig } = await import('./config.js');
-        expect(loadConfig().sessionId).toBe(uuid);
+        expect(loadConfig(() => null).sessionId).toBe(uuid);
     });
 
     // Two agents in one project: the transcript scan takes the newest file, so
@@ -410,7 +410,7 @@ describe('detectClaudeSessionId (via loadConfig)', () => {
         writeFileSync(join(sessionsDir, `${sibling}.jsonl`), '{}');
 
         const { loadConfig } = await import('./config.js');
-        expect(loadConfig().sessionId).toBe(mine);
+        expect(loadConfig(() => null).sessionId).toBe(mine);
     });
 
     it('lets HWIP_SESSION_ID override the Claude-provided id', async () => {
@@ -419,7 +419,7 @@ describe('detectClaudeSessionId (via loadConfig)', () => {
         process.env.HWIP_SESSION_ID = 'sess_explicit';
 
         const { loadConfig } = await import('./config.js');
-        expect(loadConfig().sessionId).toBe('sess_explicit');
+        expect(loadConfig(() => null).sessionId).toBe('sess_explicit');
     });
 });
 
