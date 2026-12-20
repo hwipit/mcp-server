@@ -7,7 +7,7 @@ import { detectTmuxSessionName, type CommandRunner } from './config.js';
 // Pins for how config finds the session id (the newest transcript, a 0 in the uuid, a fresh id) and
 // how the tmux pane search walks up the process tree (t96 note #9).
 
-const KEYS = ['HOME', 'HWIP_API_KEY', 'HWIP_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'HWIP_DISABLE_SESSION_CACHE', 'CLAUDE_PROJECT_DIR', 'XDG_CACHE_HOME'] as const;
+const KEYS = ['CODEX_THREAD_ID', 'HOME', 'HWIP_API_KEY', 'HWIP_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'HWIP_DISABLE_SESSION_CACHE', 'CLAUDE_PROJECT_DIR', 'XDG_CACHE_HOME'] as const;
 const saved: Record<string, string | undefined> = {};
 for (const k of KEYS) saved[k] = process.env[k];
 
@@ -40,7 +40,7 @@ const sessionsDir = () => {
 const at = (path: string, seconds: number) => utimesSync(path, seconds, seconds);
 const sessionId = async () => {
     const { loadConfig } = await import('./config.js');
-    return loadConfig().sessionId;
+    return loadConfig(() => null).sessionId;
 };
 
 describe('the session id from ~/.claude/projects', () => {
@@ -182,6 +182,33 @@ describe('a Codex MCP server started by the app-server daemon', () => {
             return null;
         };
     const row = (command: string, path: string, name: string) => [command, path, name].join('\t');
+
+    const sameDir = [row('claude', cwd, 'hwip-claude') + '\t10', row('codex', cwd, 'hwip-a') + '\t11',
+        row('codex', cwd, 'hwip-b') + '\t12', row('codex', cwd, 'hwip-c') + '\t13'];
+    const withStarts = (second: string): CommandRunner => (cmd, args) =>
+        cmd === 'ps' && args.includes('pid=,lstart=')
+            ? `11 Sun Dec 20 14:56:56 2026\n12 Sun Dec 20 ${second} 2026\n13 Sun Dec 20 11:00:00 2026\n${process.pid} Sun Dec 20 14:56:57 2026`
+            : daemonRunner(sameDir)(cmd, args);
+
+    it('matches only the Codex pane launched alongside this MCP server', () => {
+        expect(detectTmuxSessionName(withStarts('14:57:55'))).toBe('hwip-a');
+        expect(detectTmuxSessionName(withStarts('14:56:55'))).toBeUndefined();
+        expect(detectTmuxSessionName(withStarts('invalid'))).toBeUndefined();
+    });
+
+    it('never routes an ambiguous Codex push via a sibling Claude transcript or overwrites its cache', async () => {
+        const uuid = '01234567-0123-0123-0123-012345678901';
+        writeFileSync(join(sessionsDir(), `${uuid}.jsonl`), '{}');
+        const { loadConfig } = await import('./config.js');
+        const config = loadConfig(daemonRunner(sameDir));
+        expect(config.agentSessionName).toBeUndefined();
+        expect(config.sessionId).toMatch(/^sess_/);
+        expect(readdirSync(TMP)).not.toContain('.cache');
+        process.env.CLAUDE_CODE_SESSION_ID = uuid;
+        expect(loadConfig(daemonRunner([])).sessionId).toMatch(/^sess_/);
+        process.env.HWIP_SESSION_ID = 'explicit';
+        expect(loadConfig(daemonRunner([])).sessionId).toBe('explicit');
+    });
 
     it('takes the Codex pane in its working directory', () => {
         const panes = [row('claude', cwd, 'hwip-claude'), row('codex', cwd, 'hwip-codex'), row('codex', '/elsewhere', 'hwip-other')];

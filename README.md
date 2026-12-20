@@ -83,7 +83,9 @@ e.g. a second account:
 | `HWIP_WS_URL` | No | **Deprecated.** WebSocket endpoint for the hook-response fast path. `wsUrl` in `~/.hwip/config.json` wins over it and is where the value belongs; this is read only when the file has none, so a machine that predates the config field keeps working. It will stop being read |
 | `HWIP_DISABLE_SESSION_CACHE` | No | Set to `1`/`true` to skip writing the session-id handoff file under `~/.cache/hwip/`. Useful for read-only filesystems, ephemeral CI runners, or sandboxed envs that audit filesystem writes. The plugin's stop hook still works without it (transcript-path UUID extraction is the primary path; the cache is a fallback for older Claude Code versions). |
 | `HWIP_AUTONAME` | No | Set to `1`/`true` to offer `hwip_session_title`, so the agent names its own session. `hwip install` sets it for agents with no session title of their own |
-| `HWIP_SESSION_ID` | No | Override the session id attached to pushes (grouping in the app). Auto-detected from the newest Claude Code transcript when unset |
+| `HWIP_SESSION_ID` | No | Override the session id attached to pushes (grouping in the app). Codex uses a fresh id and never borrows a Claude transcript id. Other hosts can fall back to the newest Claude Code transcript |
+
+For Codex running through the shared app-server, Hwip checks tmux for a Codex session in the same directory. If several sessions match, it looks for a single session whose pane process started within three seconds before the MCP process. If it cannot identify one, pushes stay in the feed unless you set an explicit session id. Restart the MCP server to load an update.
 
 \* If env vars are not set, the server reads from `~/.hwip/config.json` (created by `hwip install` or `hwip login`). Unresolved `${...}` interpolations are also treated as unset.
 
