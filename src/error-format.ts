@@ -16,7 +16,7 @@ export const unresolvedSessionError = (): CallToolResult =>
   errorResult({
     error: 'AGENT_SESSION_UNRESOLVED',
     message: 'Nothing sent. Hwip could not identify the originating Codex chat.',
-    suggestion: 'Check the Codex tmux pane and retry. Do not guess between sessions in the same directory.',
+    suggestion: 'Check the Codex pane. After /new or an in-app resume, start a dedicated tmux session. Never guess between chats.',
   });
 
 export const hookNotConfiguredError = (): CallToolResult =>

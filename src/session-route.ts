@@ -19,17 +19,28 @@ export function codexPaneForId(id: string, cwd = process.cwd(), snapshot = liveP
     if (!/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)) return;
     const start = Math.floor(parseInt(id.slice(0, 13).replace('-', ''), 16) / 1000);
     const matches: Pane[] = [];
+    const resumed: Pane[] = [];
     for (const line of snapshot().split('\n')) {
-        const [pane, name, created, command, path] = line.split('\t');
+        const [pane, name, created, command, path, launch] = line.split('\t');
         if (!pane || !name || !created || path !== cwd || !/^codex/i.test(command ?? '')) continue;
+        // A resumed thread predates this tmux run. Only an explicit launch
+        // argument is evidence here, never a name or the latest transcript.
+        const words = launch?.replace(/["']/g, '').trim().split(/\s+/) ?? [];
+        const resume = words.indexOf('resume');
+        if (resume > 0 && words[resume + 1] === id) {
+            resumed.push({ name, pane });
+            continue;
+        }
+        if (resume > 0) continue;
         const delay = start - Number(created);
         if (delay >= 0 && delay <= 3) matches.push({ name, pane });
     }
-    return matches.length === 1 ? matches[0] : undefined;
+    const possible = [...resumed, ...matches];
+    return possible.length === 1 ? possible[0] : undefined;
 }
 
 const livePanes = () => tmux(['list-panes', '-a', '-F',
-    '#{pane_id}\t#S\t#{session_created}\t#{pane_current_command}\t#{pane_current_path}']);
+    '#{pane_id}\t#S\t#{session_created}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_start_command}']);
 
 /** Shared by listener, prompt hook and MCP. Scope the state to one run,
  * even when the next tmux session reuses its predecessor's name. */

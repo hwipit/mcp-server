@@ -5,6 +5,10 @@ it('matches a root thread to exactly one contemporaneous Codex pane in its direc
     const id = '018bcfe5-6800-7000-8000-000000000001';
     const lookup = (panes: string) => codexPaneForId(id, '/repo', () => panes);
     const live = '%5\troom\t1700000000\tcodex\t/repo';
+    const later = live.replace('1700000000', '1700080000');
+    expect(lookup(later + '\t"codex resume ' + id + '"')).toEqual({ name: 'room', pane: '%5' });
+    expect(lookup(later + '\t"codex resume other"')).toBeUndefined();
+    expect(lookup(later)).toBeUndefined();
     expect(lookup(live)).toEqual({ name: 'room', pane: '%5' });
     expect(lookup(live.replace('1700000000', '1699999996'))).toBeUndefined();
     expect(lookup(live.replace('/repo', '/other'))).toBeUndefined();
