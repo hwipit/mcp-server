@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { MAX_FILE_BYTES, type HwipApiClient } from '../api-client.js';
 import { formatPushTitle, listenerDeviceId, type McpServerConfig } from '../config.js';
-import { textResult, errorResult, formatToolError } from '../error-format.js';
+import { textResult, errorResult, formatToolError, unresolvedSessionError } from '../error-format.js';
 import type { ToolError } from '../types.js';
 import { notingKeyChanges } from '../key-changes.js';
 import { encryptPushBodyForDevices, encryptFileForDevices, encryptFileInChunksForDevices, type DeviceRecipient, type SealedFileMeta } from '../crypto.js';
@@ -250,6 +250,7 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
         });
       }
 
+      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
       const target = targetDeviceId ?? config.deviceId;
 
       if (filePaths) {

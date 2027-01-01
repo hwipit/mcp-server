@@ -112,6 +112,15 @@ describe('registerFileTool', () => {
         }, RECIPIENTS);
     });
 
+    it('rejects an unresolved Codex file before uploading or sending it', async () => {
+        const client = mkClient();
+        const result = await runWith(client, { fileName: 'hello.txt', content: 'hello' },
+            mkConfig({ agentDeviceId: 'dev_listener_me', requiresAgentSession: true }));
+        expect(parse(result)).toMatchObject({ error: 'AGENT_SESSION_UNRESOLVED' });
+        expect(client.requestUpload).not.toHaveBeenCalled();
+        expect(client.sendPush).not.toHaveBeenCalled();
+    });
+
     it('threads the file into this tmux session, not a sibling Claude sessionId', async () => {
         const client = mkClient();
         await runWith(

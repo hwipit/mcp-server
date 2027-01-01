@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HwipApiClient } from '../api-client.js';
-import { errorResult, textResult, formatToolError } from '../error-format.js';
+import { errorResult, textResult, formatToolError, unresolvedSessionError } from '../error-format.js';
 import type { McpServerConfig } from '../config.js';
 
 /**
@@ -35,6 +35,7 @@ export const registerClipboardTool = (server: McpServer, client: HwipApiClient, 
           suggestion: 'Send it with hwip_file (content) instead, or copy a shorter part',
         });
       }
+      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
       try {
         const result = await client.sendPush({
           title: 'Clipboard',

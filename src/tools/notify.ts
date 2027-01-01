@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HwipApiClient } from '../api-client.js';
-import { textResult, errorResult, formatToolError } from '../error-format.js';
+import { textResult, errorResult, formatToolError, unresolvedSessionError } from '../error-format.js';
 import { notingKeyChanges } from '../key-changes.js';
 import { formatPushTitle, type McpServerConfig } from '../config.js';
 import { encryptPushBodyForDevices, encryptFileForDevices, type DeviceRecipient } from '../crypto.js';
@@ -37,6 +37,7 @@ export const registerNotifyTool = (server: McpServer, client: HwipApiClient, con
       },
     },
     notingKeyChanges(async ({ title, body, url, priority, targetDeviceId }) => {
+      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
       const send = async (recipients: DeviceRecipient[]) => {
         const deviceId = targetDeviceId ?? config.deviceId;
         const pushTitle = formatPushTitle(config.projectName, title);
