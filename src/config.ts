@@ -26,6 +26,8 @@ export interface McpServerConfig {
      *  compact/resume; these don't. */
     agentDeviceId?: string;
     agentSessionName?: string;
+    /** Codex without an explicit session id has no server-side routing fallback. */
+    requiresAgentSession?: boolean;
     /** Last path segment of the project directory — prefixed onto push titles. */
     projectName: string;
     /** `HWIP_AUTONAME` — the agent names its own session (`hwip_session_title`).
@@ -401,8 +403,9 @@ export const loadConfig = (run: CommandRunner = liveRunner): McpServerConfig => 
     // so returns a sibling agent's id whenever two run in one project — the
     // server then threads this session's pushes into the neighbour's chat.
     const origin = detectOrigin(run);
+    const explicitSession = resolvedEnv('HWIP_SESSION_ID');
     const sessionId =
-        resolvedEnv('HWIP_SESSION_ID') ??
+        explicitSession ??
         (origin.codex ? undefined : resolvedEnv('CLAUDE_CODE_SESSION_ID') ?? detectClaudeSessionId(projectDir)) ??
         `sess_${randomBytes(12).toString('base64url')}`;
     // A missing pane makes the server route by sessionId. Never borrow or overwrite a Claude id.
@@ -434,7 +437,17 @@ export const loadConfig = (run: CommandRunner = liveRunner): McpServerConfig => 
         deviceId: resolvedEnv('HWIP_DEVICE_ID') ?? fileConfig.deviceId,
         sessionId,
         agentDeviceId: listenerDeviceId(),
-        agentSessionName: origin.name,
+        requiresAgentSession: origin.codex && !explicitSession,
+        // The daemon can start MCP before tmux reports the Codex pane.
+        // Retry only a missing binding. Never switch chats after a match.
+        get agentSessionName() {
+            if (origin.codex && !origin.name && !origin.ambiguous) {
+                const retry = detectOrigin(run);
+                origin.name = retry.name;
+                origin.ambiguous = retry.ambiguous;
+            }
+            return origin.name;
+        },
         projectName: projectNameFromDir(projectDir),
         autoName: envIsTrue('HWIP_AUTONAME'),
     };
@@ -540,7 +553,7 @@ const liveRunner: CommandRunner = (cmd, args) => {
  * servers, so no pane is an ancestor any more (measured 2026-12-19). A walk that
  * passes through that daemon falls back to `codexPaneByCwd`.
  */
-type Origin = { codex: boolean; name?: string };
+type Origin = { codex: boolean; name?: string; ambiguous?: boolean };
 
 const detectOrigin = (run: CommandRunner): Origin => {
     const envName = process.env.TMUX ? run('tmux', ['display-message', '-p', '#S'])?.trim() : undefined;
@@ -557,7 +570,7 @@ const detectOrigin = (run: CommandRunner): Origin => {
     for (let hop = 0; hop < PANE_ANCESTRY_HOPS && pid !== null; hop += 1) {
         const name = sessionByPanePid.get(pid);
         const { ppid, command } = processInfo(pid, run);
-        if (CODEX_APP_SERVER.test(command)) return { codex: true, name: codexPaneByCwd(run) };
+        if (CODEX_APP_SERVER.test(command)) return { codex: true, ...codexPaneByCwd(run) };
         if (/^(?:\S*\/)?codex(?:\s|$)/.test(command)) codex = true;
         if (name) return { codex, name: envName || name };
         pid = ppid;
@@ -565,7 +578,7 @@ const detectOrigin = (run: CommandRunner): Origin => {
     return { codex, name: envName };
 };
 
-const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): string | undefined => {
+const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): Omit<Origin, 'codex'> => {
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_current_command}\t#{pane_current_path}\t#S\t#{pane_pid}']);
     const candidates = new Map<string, string>();
     for (const line of (panes ?? '').split('\n')) {
@@ -573,12 +586,14 @@ const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): string
         if (/^codex/i.test(command) && path === cwd && name) candidates.set(pid || name, name);
     }
     const names = new Set(candidates.values());
-    if (names.size <= 1) return [...names][0];
+    if (names.size <= 1) return { name: [...names][0] };
+    // A sibling closing later cannot establish which pane started this process.
+    const ambiguous = { ambiguous: true };
 
     // The daemon launches an MCP process alongside a new TUI. Only accept a
     // unique launch in the preceding three seconds. A restart can have no match.
     const ids = [...candidates.keys(), String(process.pid)];
-    if (ids.some(id => !/^\d+$/.test(id))) return undefined;
+    if (ids.some(id => !/^\d+$/.test(id))) return ambiguous;
     const rows = run('ps', ['-o', 'pid=,lstart=', '-p', ids.join(',')]);
     const starts = new Map<string, number>();
     for (const line of (rows ?? '').split('\n')) {
@@ -586,14 +601,14 @@ const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): string
         if (match) starts.set(match[1], Date.parse(match[2]));
     }
     const start = starts.get(String(process.pid));
-    if (start === undefined) return undefined;
+    if (start === undefined) return ambiguous;
     const matches = new Set<string>();
     for (const [pid, name] of candidates) {
         const pane = starts.get(pid);
-        if (pane === undefined || !Number.isFinite(pane)) return undefined;
+        if (pane === undefined || !Number.isFinite(pane)) return ambiguous;
         if (start >= pane && start - pane <= 3000) matches.add(name);
     }
-    return matches.size === 1 ? [...matches][0] : undefined;
+    return matches.size === 1 ? { name: [...matches][0] } : ambiguous;
 };
 
 /** The tmux session name the agent runs in (`hwip-<project>`) — stable half of

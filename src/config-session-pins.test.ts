@@ -210,6 +210,26 @@ describe('a Codex MCP server started by the app-server daemon', () => {
         expect(loadConfig(daemonRunner([])).sessionId).toBe('explicit');
     });
 
+    it('recovers a Codex pane that was missing at startup and pins the first match', async () => {
+        const panes: string[] = [];
+        const { loadConfig } = await import('./config.js');
+        const config = loadConfig(daemonRunner(panes));
+        expect(config.agentSessionName).toBeUndefined();
+        panes.push(row('codex', cwd, 'hwip-fitting'));
+        expect(config.agentSessionName).toBe('hwip-fitting');
+        panes.push(row('codex', cwd, 'hwip-other'));
+        expect(config.agentSessionName).toBe('hwip-fitting');
+    });
+
+    it('does not adopt the last sibling when an ambiguous pane disappears', async () => {
+        const panes = [row('codex', cwd, 'a'), row('codex', cwd, 'b')];
+        const { loadConfig } = await import('./config.js');
+        const config = loadConfig(daemonRunner(panes));
+        expect(config.requiresAgentSession).toBe(true);
+        panes.pop();
+        expect(config.agentSessionName).toBeUndefined();
+    });
+
     it('takes the Codex pane in its working directory', () => {
         const panes = [row('claude', cwd, 'hwip-claude'), row('codex', cwd, 'hwip-codex'), row('codex', '/elsewhere', 'hwip-other')];
         expect(detectTmuxSessionName(daemonRunner(panes))).toBe('hwip-codex');

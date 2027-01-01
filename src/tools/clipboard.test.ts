@@ -16,6 +16,15 @@ const config: McpServerConfig = {
 const parse = (r: CallToolResult) => JSON.parse((r.content[0] as { text: string }).text);
 
 describe('registerClipboardTool', () => {
+    it('does not send a clipboard item with only a listener id for Codex', async () => {
+        const client = { sendPush: vi.fn() };
+        const { server, run } = captureTool();
+        registerClipboardTool(server, client as unknown as HwipApiClient,
+            { ...config, agentDeviceId: 'dev_listener_me', requiresAgentSession: true });
+        expect(parse(await run({ text: 'copy me' }))).toMatchObject({ error: 'AGENT_SESSION_UNRESOLVED' });
+        expect(client.sendPush).not.toHaveBeenCalled();
+    });
+
     it('sends a clipboard-type push to the default device', async () => {
         const client = {
             sendPush: vi.fn(async () => ({ data: { pushId: 'pc' } })),

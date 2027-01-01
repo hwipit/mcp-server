@@ -81,6 +81,15 @@ beforeEach(() => {
 });
 
 describe('registerNotifyTool', () => {
+    it('refuses a long notification before uploading an unthreaded attachment', async () => {
+        const client = mkClient();
+        const result = await runWith(client, { title: 'Report', body: 'x'.repeat(5000) },
+            mkConfig({ agentDeviceId: 'dev_listener_me', requiresAgentSession: true }));
+        expect(parse(result)).toMatchObject({ error: 'AGENT_SESSION_UNRESOLVED' });
+        expect(client.requestUpload).not.toHaveBeenCalled();
+        expect(client.sendPush).not.toHaveBeenCalled();
+    });
+
     it('seals a short-body push: title, body and url only inside the envelope', async () => {
         const client = mkClient();
 

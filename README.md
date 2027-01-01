@@ -184,6 +184,12 @@ priority:  "normal"
 
 ### hwip_file
 
+For Codex without an explicit `HWIP_SESSION_ID`, Hwip retries a missing tmux
+session when sending a file, notification or clipboard item. If it still cannot
+identify the chat, the tool returns `AGENT_SESSION_UNRESOLVED` before uploading
+or sending anything. Check the originating pane before retrying.
+
+
 Send files to the user's device. One of `filePath` (a file already on disk),
 `filePaths` (several files on disk) or `content` (text you generated) is required.
 
