@@ -441,8 +441,8 @@ export const loadConfig = (run: CommandRunner = liveRunner): McpServerConfig => 
         // The daemon can start MCP before tmux reports the Codex pane.
         // Retry only a missing binding. Never switch chats after a match.
         get agentSessionName() {
-            if (origin.codex && !origin.name && !origin.ambiguous) {
-                const retry = detectOrigin(run);
+            if (origin.codex && !explicitSession && !origin.name && !origin.ambiguous) {
+                const retry = detectOrigin(run, true);
                 origin.name = retry.name;
                 origin.ambiguous = retry.ambiguous;
             }
@@ -555,7 +555,7 @@ const liveRunner: CommandRunner = (cmd, args) => {
  */
 type Origin = { codex: boolean; name?: string; ambiguous?: boolean };
 
-const detectOrigin = (run: CommandRunner): Origin => {
+const detectOrigin = (run: CommandRunner, retry = false): Origin => {
     const envName = process.env.TMUX ? run('tmux', ['display-message', '-p', '#S'])?.trim() : undefined;
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_pid} #S']);
     const sessionByPanePid = new Map<number, string>();
@@ -570,7 +570,7 @@ const detectOrigin = (run: CommandRunner): Origin => {
     for (let hop = 0; hop < PANE_ANCESTRY_HOPS && pid !== null; hop += 1) {
         const name = sessionByPanePid.get(pid);
         const { ppid, command } = processInfo(pid, run);
-        if (CODEX_APP_SERVER.test(command)) return { codex: true, ...codexPaneByCwd(run) };
+        if (CODEX_APP_SERVER.test(command)) return { codex: true, ...codexPaneByCwd(run, retry) };
         if (/^(?:\S*\/)?codex(?:\s|$)/.test(command)) codex = true;
         if (name) return { codex, name: envName || name };
         pid = ppid;
@@ -578,7 +578,7 @@ const detectOrigin = (run: CommandRunner): Origin => {
     return { codex, name: envName };
 };
 
-const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): Omit<Origin, 'codex'> => {
+const codexPaneByCwd = (run: CommandRunner, retry: boolean, cwd: string = process.cwd()): Omit<Origin, 'codex'> => {
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_current_command}\t#{pane_current_path}\t#S\t#{pane_pid}']);
     const candidates = new Map<string, string>();
     for (const line of (panes ?? '').split('\n')) {
@@ -586,9 +586,9 @@ const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): Omit<O
         if (/^codex/i.test(command) && path === cwd && name) candidates.set(pid || name, name);
     }
     const names = new Set(candidates.values());
-    if (names.size <= 1) return { name: [...names][0] };
+    if (!names.size || (!retry && names.size === 1)) return { name: [...names][0] };
     // A sibling closing later cannot establish which pane started this process.
-    const ambiguous = { ambiguous: true };
+    const ambiguous = { ambiguous: names.size > 1 };
 
     // The daemon launches an MCP process alongside a new TUI. Only accept a
     // unique launch in the preceding three seconds. A restart can have no match.
