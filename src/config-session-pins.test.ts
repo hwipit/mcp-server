@@ -174,6 +174,9 @@ describe('a Codex MCP server started by the app-server daemon', () => {
         (cmd, args) => {
             if (cmd === 'tmux' && args.includes('#{pane_pid} #S')) return '7776 hwip-elsewhere\n';
             if (cmd === 'tmux') return paneRows.join('\n');
+            if (cmd === 'ps' && args.includes('pid=,lstart=')) {
+                return `81 Sun Dec 20 14:56:56 2026\n82 Sun Dec 20 14:56:55 2026\n${process.pid} Sun Dec 20 14:56:57 2026`;
+            }
             if (cmd === 'ps') {
                 const pid = Number(args[args.length - 1]);
                 if (pid === process.pid) return `${appServer} node /bin/hwip mcp\n`;
@@ -191,6 +194,10 @@ describe('a Codex MCP server started by the app-server daemon', () => {
             : daemonRunner(sameDir)(cmd, args);
 
     it('matches only the Codex pane launched alongside this MCP server', () => {
+        const older = daemonRunner([row('codex', cwd, 'other') + '\t11']);
+        expect(detectTmuxSessionName((cmd, args) => args.includes('pid=,lstart=')
+            ? `11 Sun Dec 20 13:00:00 2026\n${process.pid} Sun Dec 20 14:56:57 2026`
+            : older(cmd, args))).toBeUndefined();
         expect(detectTmuxSessionName(withStarts('14:57:55'))).toBe('hwip-a');
         expect(detectTmuxSessionName(withStarts('14:56:55'))).toBeUndefined();
         expect(detectTmuxSessionName(withStarts('invalid'))).toBeUndefined();
@@ -253,12 +260,12 @@ describe('a Codex MCP server started by the app-server daemon', () => {
     });
 
     it('takes the Codex pane in its working directory', () => {
-        const panes = [row('claude', cwd, 'hwip-claude'), row('codex', cwd, 'hwip-codex'), row('codex', '/elsewhere', 'hwip-other')];
+        const panes = [row('claude', cwd, 'hwip-claude'), row('codex', cwd, 'hwip-codex') + '\t81', row('codex', '/elsewhere', 'hwip-other')];
         expect(detectTmuxSessionName(daemonRunner(panes))).toBe('hwip-codex');
     });
 
     it('counts two panes of one session once', () => {
-        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-codex'), row('codex', cwd, 'hwip-codex')]))).toBe('hwip-codex');
+        expect(detectTmuxSessionName(daemonRunner([row('codex', cwd, 'hwip-codex') + '\t81', row('codex', cwd, 'hwip-codex') + '\t82']))).toBe('hwip-codex');
     });
 
     it('does not guess between two Codex sessions in one directory', () => {

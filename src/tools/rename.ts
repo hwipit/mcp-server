@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HwipApiClient } from '../api-client.js';
@@ -29,11 +30,10 @@ export const registerRenameTool = (server: McpServer, client: HwipApiClient, con
           .describe(`Display name for this session (max ${MAX_ALIAS_LENGTH} characters).`),
       },
     },
-    async ({ alias }) => {
+    async ({ alias }, extra) => {
       try {
-        const { agentDeviceId, agentSessionName } = config;
-        // The session key is resolved once at startup from the listener device
-        // id + tmux session name. Absent it, there is nothing to rename.
+        const { agentDeviceId } = config;
+        const agentSessionName = sessionForCall(config, extra);
         if (!agentDeviceId || !agentSessionName) {
           return textResult({
             renamed: false,

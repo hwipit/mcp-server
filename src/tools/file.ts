@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -130,6 +131,7 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
    */
   type Sent = { refused: CallToolResult } | { pushId: string; fileKeys: string[] };
   const sendOne = async (
+    session: string | undefined,
     payloads: FilePayload[],
     pushTitle: string,
     recipients: DeviceRecipient[],
@@ -187,7 +189,7 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
       targetDeviceId: target,
       sessionId: config.sessionId,
       ...(config.agentDeviceId ? { agentDeviceId: config.agentDeviceId } : {}),
-      ...(config.agentSessionName ? { agentSessionName: config.agentSessionName } : {}),
+      ...(session ? { agentSessionName: session } : {}),
       body: sealed.push.body,
       isEncrypted: sealed.push.isEncrypted,
       deviceKeyMap: sealed.push.deviceKeyMap,
@@ -250,7 +252,8 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
         });
       }
 
-      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
+      const session = sessionForCall(config, extra);
+      if (config.requiresAgentSession && (!config.agentDeviceId || !session)) return unresolvedSessionError();
       const target = targetDeviceId ?? config.deviceId;
 
       if (filePaths) {
@@ -293,7 +296,7 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
               return stoppedAfterSome(readFailure(err));
             }
             const part = groups.length > 1 ? ` (${i + 1}/${groups.length})` : '';
-            const sent = await sendOne(payloads, formatPushTitle(config.projectName, named + part), audience.recipients, target);
+            const sent = await sendOne(session, payloads, formatPushTitle(config.projectName, named + part), audience.recipients, target);
             if ('refused' in sent) return stoppedAfterSome(sent.refused);
             pushIds.push(sent.pushId);
           }
@@ -322,7 +325,7 @@ export const registerFileTool = (server: McpServer, client: HwipApiClient, confi
         if (extra?.signal?.aborted) {
           return errorResult({ error: 'CANCELLED', message: 'The send was cancelled before the file went out' });
         }
-        const sent = await sendOne([payload], formatPushTitle(config.projectName, title ?? payload.fileName), audience.recipients, target);
+        const sent = await sendOne(session, [payload], formatPushTitle(config.projectName, title ?? payload.fileName), audience.recipients, target);
         if ('refused' in sent) return sent.refused;
         return textResult({
           pushId: sent.pushId,

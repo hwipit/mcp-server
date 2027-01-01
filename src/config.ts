@@ -28,6 +28,7 @@ export interface McpServerConfig {
     agentSessionName?: string;
     /** Codex without an explicit session id has no server-side routing fallback. */
     requiresAgentSession?: boolean;
+    daemon?: boolean;
     /** Last path segment of the project directory — prefixed onto push titles. */
     projectName: string;
     /** `HWIP_AUTONAME` — the agent names its own session (`hwip_session_title`).
@@ -437,12 +438,13 @@ export const loadConfig = (run: CommandRunner = liveRunner): McpServerConfig => 
         deviceId: resolvedEnv('HWIP_DEVICE_ID') ?? fileConfig.deviceId,
         sessionId,
         agentDeviceId: listenerDeviceId(),
+        daemon: origin.daemon && !explicitSession,
         requiresAgentSession: origin.codex && !explicitSession,
         // The daemon can start MCP before tmux reports the Codex pane.
         // Retry only a missing binding. Never switch chats after a match.
         get agentSessionName() {
             if (origin.codex && !explicitSession && !origin.name && !origin.ambiguous) {
-                const retry = detectOrigin(run, true);
+                const retry = detectOrigin(run);
                 origin.name = retry.name;
                 origin.ambiguous = retry.ambiguous;
             }
@@ -553,10 +555,9 @@ const liveRunner: CommandRunner = (cmd, args) => {
  * servers, so no pane is an ancestor any more (measured 2026-12-19). A walk that
  * passes through that daemon falls back to `codexPaneByCwd`.
  */
-type Origin = { codex: boolean; name?: string; ambiguous?: boolean };
+type Origin = { codex: boolean; daemon?: boolean; name?: string; ambiguous?: boolean };
 
-const detectOrigin = (run: CommandRunner, retry = false): Origin => {
-    const envName = process.env.TMUX ? run('tmux', ['display-message', '-p', '#S'])?.trim() : undefined;
+const detectOrigin = (run: CommandRunner): Origin => {
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_pid} #S']);
     const sessionByPanePid = new Map<number, string>();
     for (const line of (panes ?? '').split('\n')) {
@@ -570,15 +571,20 @@ const detectOrigin = (run: CommandRunner, retry = false): Origin => {
     for (let hop = 0; hop < PANE_ANCESTRY_HOPS && pid !== null; hop += 1) {
         const name = sessionByPanePid.get(pid);
         const { ppid, command } = processInfo(pid, run);
-        if (CODEX_APP_SERVER.test(command)) return { codex: true, ...codexPaneByCwd(run, retry) };
+        if (CODEX_APP_SERVER.test(command)) return { codex: true, daemon: true, ...codexPaneByCwd(run) };
         if (/^(?:\S*\/)?codex(?:\s|$)/.test(command)) codex = true;
-        if (name) return { codex, name: envName || name };
+        if (name) return { codex, name };
         pid = ppid;
     }
-    return { codex, name: envName };
+    const pane = process.env.TMUX_PANE;
+    if (!codex && process.env.TMUX && pane && /^%\d+$/.test(pane)) {
+        const row = run('tmux', ['display-message', '-p', '-t', pane, '#{pane_id} #S'])?.trim();
+        if (row?.startsWith(pane + ' ')) return { codex, name: row.slice(pane.length + 1) };
+    }
+    return { codex };
 };
 
-const codexPaneByCwd = (run: CommandRunner, retry: boolean, cwd: string = process.cwd()): Omit<Origin, 'codex'> => {
+const codexPaneByCwd = (run: CommandRunner, cwd: string = process.cwd()): Omit<Origin, 'codex'> => {
     const panes = run('tmux', ['list-panes', '-a', '-F', '#{pane_current_command}\t#{pane_current_path}\t#S\t#{pane_pid}']);
     const candidates = new Map<string, string>();
     for (const line of (panes ?? '').split('\n')) {
@@ -586,7 +592,7 @@ const codexPaneByCwd = (run: CommandRunner, retry: boolean, cwd: string = proces
         if (/^codex/i.test(command) && path === cwd && name) candidates.set(pid || name, name);
     }
     const names = new Set(candidates.values());
-    if (!names.size || (!retry && names.size === 1)) return { name: [...names][0] };
+    if (!names.size) return {};
     // A sibling closing later cannot establish which pane started this process.
     const ambiguous = { ambiguous: names.size > 1 };
 

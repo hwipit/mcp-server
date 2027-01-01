@@ -85,7 +85,7 @@ e.g. a second account:
 | `HWIP_AUTONAME` | No | Set to `1`/`true` to offer `hwip_session_title`, so the agent names its own session. `hwip install` sets it for agents with no session title of their own |
 | `HWIP_SESSION_ID` | No | Override the session id attached to pushes (grouping in the app). Codex uses a fresh id and never borrows a Claude transcript id. Other hosts can fall back to the newest Claude Code transcript |
 
-For Codex running through the shared app-server, Hwip checks tmux for a Codex session in the same directory. If several sessions match, it looks for a single session whose pane process started within three seconds before the MCP process. If it cannot identify one, pushes stay in the feed unless you set an explicit session id. Restart the MCP server to load an update.
+For Codex running through the shared app-server, Hwip checks tmux for a Codex session in the same directory. An explicit `codex resume <id>` launch also identifies an older thread. An in-app switch such as `/new` can leave the session unidentified. When the call carries a Codex root session ID, Hwip matches its UUIDv7 timestamp to one tmux session created up to three seconds earlier. Without that metadata, it compares the pane process and MCP launch times, even for a single candidate. If it cannot identify one, asks and direct sends fail before upload unless you set an explicit session id. Restart the MCP server to load an update.
 
 \* If env vars are not set, the server reads from `~/.hwip/config.json` (created by `hwip install` or `hwip login`). Unresolved `${...}` interpolations are also treated as unset.
 
@@ -185,7 +185,7 @@ priority:  "normal"
 ### hwip_file
 
 For Codex without an explicit `HWIP_SESSION_ID`, Hwip retries a missing tmux
-session when sending a file, notification or clipboard item. If it still cannot
+session when sending a question, file, notification or clipboard item. REMOTE state is scoped to the tmux session and creation time, so two agents sharing a checkout can answer independently. If it still cannot
 identify the chat, the tool returns `AGENT_SESSION_UNRESOLVED` before uploading
 or sending anything. Check the originating pane before retrying.
 
