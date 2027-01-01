@@ -39,6 +39,9 @@ afterEach(() => {
 });
 
 describe('remote-state: the file the hooks also read', () => {
+  it('isolates two tmux sessions in one checkout', () => {
+    expect(remoteStatePath('a')).not.toEqual(remoteStatePath('b'));
+  });
   it('keys the file exactly as the bash hooks do', () => {
     const cksum = execFileSync('cksum', { input: TMP, encoding: 'utf-8' }).split(' ')[0];
     expect(remoteStatePath()).toBe(join(TMP, 'state', 'hwip', `remote-active-${cksum}`));

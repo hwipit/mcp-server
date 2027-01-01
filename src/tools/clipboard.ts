@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HwipApiClient } from '../api-client.js';
@@ -26,7 +27,7 @@ export const registerClipboardTool = (server: McpServer, client: HwipApiClient, 
         targetDeviceId: z.string().optional().describe('Target device ID. Omit to use configured default or send to all devices.'),
       },
     },
-    async ({ text, targetDeviceId }) => {
+    async ({ text, targetDeviceId }, extra) => {
       const bytes = Buffer.byteLength(JSON.stringify(text), 'utf8') - 2;
       if (bytes > MAX_BODY_BYTES) {
         return errorResult({
@@ -35,7 +36,8 @@ export const registerClipboardTool = (server: McpServer, client: HwipApiClient, 
           suggestion: 'Send it with hwip_file (content) instead, or copy a shorter part',
         });
       }
-      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
+      const session = sessionForCall(config, extra);
+      if (config.requiresAgentSession && (!config.agentDeviceId || !session)) return unresolvedSessionError();
       try {
         const result = await client.sendPush({
           title: 'Clipboard',
@@ -45,7 +47,7 @@ export const registerClipboardTool = (server: McpServer, client: HwipApiClient, 
           sessionId: config.sessionId,
           // Same threading as hwip_file / hwip_notify: the tmux key, not a sessionId guess.
           ...(config.agentDeviceId ? { agentDeviceId: config.agentDeviceId } : {}),
-          ...(config.agentSessionName ? { agentSessionName: config.agentSessionName } : {}),
+          ...(session ? { agentSessionName: session } : {}),
         });
         return textResult({ pushId: result.data.pushId });
       } catch (err) {

@@ -69,14 +69,14 @@ const stateDir = (): string =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'hwip');
 
 /** `<stateDir>/remote-active-<projectHash>`, or null when the key can't be built. */
-export const remoteStatePath = (): string | null => {
-  const hash = projectHash(detectProjectDir());
+export const remoteStatePath = (scope?: string): string | null => {
+  const hash = projectHash(scope ?? detectProjectDir());
   return hash ? join(stateDir(), `remote-active-${hash}`) : null;
 };
 
 /** Enter REMOTE, or push its expiry back. Best-effort: never throws. */
-export const enterRemote = (): void => {
-  const file = remoteStatePath();
+export const enterRemote = (scope?: string): void => {
+  const file = remoteStatePath(scope);
   if (!file) return;
   try {
     mkdirSync(stateDir(), { recursive: true });
@@ -87,8 +87,8 @@ export const enterRemote = (): void => {
 };
 
 /** Leave REMOTE. Best-effort: never throws, and a missing file is success. */
-export const exitRemote = (): void => {
-  const file = remoteStatePath();
+export const exitRemote = (scope?: string): void => {
+  const file = remoteStatePath(scope);
   if (!file) return;
   try {
     unlinkSync(file);

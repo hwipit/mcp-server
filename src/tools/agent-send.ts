@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { hostname } from 'os';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -62,10 +63,10 @@ export const registerAgentSendTool = (
         message: z.string().trim().min(1).describe('Plain text typed into the target session (sealed for it)'),
       },
     },
-    notingKeyChanges(async ({ target, message }) => {
+    notingKeyChanges(async ({ target, message }, extra) => {
       try {
         const { data: devices } = await client.listDevices();
-        const { header, ownKey } = senderHeader(devices, config);
+        const { header, ownKey } = senderHeader(devices, { ...config, agentSessionName: sessionForCall(config, extra) });
         const resolved = resolveAgentTarget(devices, target, ownKey);
         if (resolved.key === ownKey) {
           return errorResult({ error: 'SELF_TARGET', message: 'The target is this session itself — pick another agent.' });

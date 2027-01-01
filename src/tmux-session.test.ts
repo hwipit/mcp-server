@@ -10,7 +10,7 @@ import { detectTmuxSessionName, type CommandRunner } from './config.js';
 const runner = (panes: string, parents: Record<number, number>): CommandRunner =>
     (cmd, args) => {
         if (cmd === 'tmux' && args[0] === 'list-panes') return panes;
-        if (cmd === 'tmux' && args[0] === 'display-message') return 'hwip-from-env\n';
+        if (cmd === 'tmux' && args[0] === 'display-message') return args.includes('%34') ? '%34 hwip-from-env\n' : 'wrong\n';
         if (cmd === 'ps') {
             const pid = Number(args[args.length - 1]);
             return parents[pid] ? `${parents[pid]}\n` : '';
@@ -29,9 +29,13 @@ describe('detectTmuxSessionName', () => {
         expect(name).toBe('hwip-dotfiles');
     });
 
-    it('prefers the pane the environment names', () => {
+    it('checks the exact environment pane when ancestry is unavailable', () => {
+        vi.stubEnv('TMUX_PANE', '%34');
+        vi.stubEnv('CODEX_THREAD_ID', '');
         vi.stubEnv('TMUX', '/private/tmp/tmux-501/default,1,0');
         expect(detectTmuxSessionName(runner('1000 hwip-dotfiles', {}))).toBe('hwip-from-env');
+        vi.stubEnv('TMUX_PANE', '%999');
+        expect(detectTmuxSessionName(runner('', {}))).toBeUndefined();
     });
 
     it('stays undefined when no ancestor owns a pane', () => {

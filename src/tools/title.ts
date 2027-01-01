@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ApiError, type HwipApiClient } from '../api-client.js';
@@ -44,8 +45,9 @@ export const registerTitleTool = (server: McpServer, client: HwipApiClient, conf
           .describe(`What this session is doing (max ${MAX_TITLE_LENGTH} characters).`),
       },
     },
-    async ({ title }) => {
-      const { agentDeviceId, agentSessionName } = config;
+    async ({ title }, extra) => {
+      const { agentDeviceId } = config;
+      const agentSessionName = sessionForCall(config, extra);
       if (!agentDeviceId || !agentSessionName) {
         return textResult({
           titled: false,

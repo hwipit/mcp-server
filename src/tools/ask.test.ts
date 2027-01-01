@@ -150,6 +150,14 @@ afterEach(() => {
 });
 
 describe('registerAskTool', () => {
+    it.each([true, false])('refuses unresolved Codex questions before sending (secret=%s)', async secret => {
+        const client = { triggerHook: vi.fn() };
+        const { server, run } = captureTool();
+        registerAskTool(server, stubClient(client), mkConfig({ requiresAgentSession: true, agentDeviceId: 'listener' }));
+        const result = await run({ title: 'T', timeout: 300, secret });
+        expect(parse(result).error).toBe('AGENT_SESSION_UNRESOLVED');
+        expect(client.triggerHook).not.toHaveBeenCalled();
+    });
     it('returns HOOK_NOT_CONFIGURED when no hookId is configured', async () => {
         const client = { triggerHook: vi.fn() } satisfies Partial<HwipApiClient>;
         const { server, run } = captureTool();

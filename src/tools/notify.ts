@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HwipApiClient } from '../api-client.js';
@@ -36,8 +37,9 @@ export const registerNotifyTool = (server: McpServer, client: HwipApiClient, con
         targetDeviceId: z.string().optional().describe('Target device ID. Omit to use configured default or send to all devices.'),
       },
     },
-    notingKeyChanges(async ({ title, body, url, priority, targetDeviceId }) => {
-      if (config.requiresAgentSession && (!config.agentDeviceId || !config.agentSessionName)) return unresolvedSessionError();
+    notingKeyChanges(async ({ title, body, url, priority, targetDeviceId }, extra) => {
+      const session = sessionForCall(config, extra);
+      if (config.requiresAgentSession && (!config.agentDeviceId || !session)) return unresolvedSessionError();
       const send = async (recipients: DeviceRecipient[]) => {
         const deviceId = targetDeviceId ?? config.deviceId;
         const pushTitle = formatPushTitle(config.projectName, title);
@@ -92,7 +94,7 @@ export const registerNotifyTool = (server: McpServer, client: HwipApiClient, con
             targetDeviceId: deviceId,
             sessionId: config.sessionId,
             ...(config.agentDeviceId ? { agentDeviceId: config.agentDeviceId } : {}),
-            ...(config.agentSessionName ? { agentSessionName: config.agentSessionName } : {}),
+            ...(session ? { agentSessionName: session } : {}),
             isEncrypted: sealed.push.isEncrypted,
             deviceKeyMap: sealed.push.deviceKeyMap,
             senderPublicKey: sealed.push.senderPublicKey,
@@ -116,7 +118,7 @@ export const registerNotifyTool = (server: McpServer, client: HwipApiClient, con
           targetDeviceId: deviceId,
           sessionId: config.sessionId,
           ...(config.agentDeviceId ? { agentDeviceId: config.agentDeviceId } : {}),
-          ...(config.agentSessionName ? { agentSessionName: config.agentSessionName } : {}),
+          ...(session ? { agentSessionName: session } : {}),
           isEncrypted: enc.isEncrypted,
           deviceKeyMap: enc.deviceKeyMap,
           senderPublicKey: enc.senderPublicKey,

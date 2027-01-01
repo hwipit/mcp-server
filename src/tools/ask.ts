@@ -1,8 +1,9 @@
+import { remoteScope, sessionForCall } from '../session-route.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { HwipApiClient } from '../api-client.js';
-import { textResult, errorResult, hookNotConfiguredError, formatToolError } from '../error-format.js';
+import { textResult, errorResult, hookNotConfiguredError, unresolvedSessionError, formatToolError } from '../error-format.js';
 import { notingKeyChanges } from '../key-changes.js';
 import { AskError, pollForResponse } from '../poll.js';
 import { formatPushTitle, type McpServerConfig } from '../config.js';
@@ -39,14 +40,15 @@ import { sweepExpiredSecrets, writeSecretFile } from '../secret-files.js';
  * to answer a question the server was not asked.
  */
 const settleRemoteState = (
+  scope: string | undefined,
   answer: { actionId?: string; exitRemote?: boolean; timedOut: boolean },
 ): { hwipState?: 'REMOTE' | 'NORMAL' } => {
   switch (remoteTransitionFor(answer)) {
     case 'exit':
-      exitRemote();
+      exitRemote(scope);
       return { hwipState: 'NORMAL' };
     case 'enter':
-      enterRemote();
+      enterRemote(scope);
       return { hwipState: 'REMOTE' };
     case 'keep':
       return {};
@@ -191,6 +193,9 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
     },
     notingKeyChanges(async ({ title, body, actions, placeholder, inputType, timeout, fallback, secret }, ctx): Promise<CallToolResult> => {
       if (!config.hookId) return hookNotConfiguredError();
+      const session = sessionForCall(config, ctx);
+      if (config.requiresAgentSession && (!config.agentDeviceId || !session)) return unresolvedSessionError();
+      const scope = session ? remoteScope(process.cwd(), session) : undefined;
 
       try {
         const pushTitle = formatPushTitle(config.projectName, title);
@@ -268,7 +273,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
             hookType: 'combo',
             sessionId: config.sessionId,
             agentDeviceId: config.agentDeviceId,
-            agentSessionName: config.agentSessionName,
+            agentSessionName: session,
           }, signal, { withinMs: timeout * 1000, onRetry }).catch((err: unknown) => {
             if (signal?.aborted) {
               throw new AskError('ABORTED', 'The tool call was cancelled while the question was being sent — it may still have reached the phone', '');
@@ -299,7 +304,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
             return textResult({
               declined: true,
               timedOut: false,
-              ...settleRemoteState({ timedOut: false }),
+              ...settleRemoteState(scope, { timedOut: false }),
             });
           }
 
@@ -319,7 +324,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           return textResult({
             secretFile: saved.path,
             timedOut: false,
-            ...settleRemoteState({ timedOut: false }),
+            ...settleRemoteState(scope, { timedOut: false }),
           });
         }
 
@@ -426,7 +431,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           acceptsFiles: true,
           sessionId: config.sessionId,
           agentDeviceId: config.agentDeviceId,
-          agentSessionName: config.agentSessionName,
+          agentSessionName: session,
         }, signal, { withinMs: timeout * 1000, onRetry }).catch((err: unknown) => {
           // The POST was already on its way: the server may have created the
           // question even though this call never heard back.
@@ -455,7 +460,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
             return textResult({
               actionId: fallback,
               timedOut: true,
-              ...settleRemoteState({ actionId: fallback, timedOut: true }),
+              ...settleRemoteState(scope, { actionId: fallback, timedOut: true }),
               ...unconfirmed,
             });
           }
@@ -476,7 +481,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           return textResult({
             actionId: opened.actionId,
             timedOut: false,
-            ...settleRemoteState({ actionId: opened.actionId, timedOut: false }),
+            ...settleRemoteState(scope, { actionId: opened.actionId, timedOut: false }),
           });
         }
         // Files the seal names are saved to ~/.hwip/attachments/<eventId>/ and their paths follow the text,
@@ -496,7 +501,7 @@ export const registerAskTool = (server: McpServer, client: HwipApiClient, config
           ...(saved?.paths.length ? { files: saved.paths } : {}),
           ...(saved?.missing.length ? { missingFiles: saved.missing } : {}),
           timedOut: false,
-          ...settleRemoteState({ exitRemote: opened.exit, timedOut: false }),
+          ...settleRemoteState(scope, { exitRemote: opened.exit, timedOut: false }),
         });
       } catch (err) {
         return formatToolError(err);

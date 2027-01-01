@@ -1,3 +1,4 @@
+import { sessionForCall } from '../session-route.js';
 import { execFile } from 'child_process';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -144,7 +145,7 @@ export const registerAgentListTool = (
   server: McpServer,
   exec: ExecHwip,
   client: Pick<HwipApiClient, 'listDevices'>,
-  config: Pick<McpServerConfig, 'agentDeviceId' | 'agentSessionName'>,
+  config: Pick<McpServerConfig, 'agentDeviceId' | 'agentSessionName' | 'daemon'>,
 ) => {
   server.registerTool(
     'hwip_agent_list',
@@ -160,12 +161,13 @@ export const registerAgentListTool = (
         all: z.boolean().optional().describe('List every machine of the account (from the server) instead of this one'),
       },
     },
-    async ({ all }) => {
+    async ({ all }, extra) => {
       if (!all) return runHwipCli(['agent', 'list', '--json'], exec);
       try {
         const { data: devices } = await client.listDevices();
         // Not in a reported session (no tmux): nothing is this server's own, so no row is `self`.
-        const self = config.agentDeviceId && config.agentSessionName ? `${config.agentDeviceId}:${config.agentSessionName}` : undefined;
+        const session = sessionForCall(config, extra);
+        const self = config.agentDeviceId && session ? `${config.agentDeviceId}:${session}` : undefined;
         return textResult({ v: 1, all: true, notice: NAMES_NOTICE, sessions: listAgentTargets(devices, self) });
       } catch (err) {
         return formatToolError(err);
